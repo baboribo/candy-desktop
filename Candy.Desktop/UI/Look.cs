@@ -6,17 +6,20 @@ using osu.Framework.Graphics.Sprites;
 using osu.Framework.Input.Events;
 using osu.Framework.Localisation;
 using osuTK;
+using osu.Game.Overlays;
 
 namespace Candy.Desktop.UI;
 
 public static class Look
 {
-    public const string Ink = "#101214";
-    public const string Panel = "#17191B";
-    public const string Line = "#2B2D30";
-    public const string Light = "#F2F3EF";
-    public const string Muted = "#A0A3A4";
-    public const string Lime = "#C7FA63";
+    public static readonly OverlayColourProvider Plum = new(OverlayColourScheme.Plum);
+    public static readonly OverlayColourProvider PinkTheme = new(OverlayColourScheme.Pink);
+    public const string Ink = "#1C171D";
+    public const string Panel = "#30262F";
+    public const string Line = "#574452";
+    public const string Light = "#FFF7FC";
+    public const string Muted = "#C1AFBF";
+    public const string Pink = "#FF66AB";
 
     public static Colour4 C(string hex) => Colour4.FromHex(hex);
     public static SpriteText Text(string text, float size, string color = Light, bool bold = false, bool italic = false) => new()
@@ -45,7 +48,7 @@ public partial class IconControl : ClickableContainer, IHasTooltip
         CornerRadius = box / 2;
         TooltipText = hint;
         Action = action;
-        if (primary) Add(Look.Fill(Look.Lime));
+        if (primary) Add(Look.Fill(Look.Pink));
         Add(hover = Look.Fill("#FFFFFF"));
         hover.Alpha = 0;
         Add(glyph = Look.Icon(icon, glyphSize, primary ? Look.Ink : Look.Muted));

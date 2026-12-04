@@ -2,11 +2,15 @@
 
 Candy는 osu!framework로 만든 Windows용 비공식 YouTube Music 플레이어입니다. 탐색 화면, 대기열, 개인 플레이리스트, 재생 바와 동기화 가사는 Candy 창에서 조작합니다. 온라인 음원은 같은 앱에 포함된 WebView2 창에서 YouTube Music이 재생합니다.
 
+![Candy의 곡 선택 화면. 왼쪽에 선택한 곡의 커버와 재생 버튼, 오른쪽에 곡 목록, 아래에 현재 재생 중인 곡이 있습니다.](docs/song-select.webp)
+
+곡 선택 화면은 osu!lazer의 툴바, 곡 패널과 제목 웨지를 사용합니다. 하단의 재생 카드는 lazer의 Now Playing 플레이어이며, 오른쪽 목록 버튼을 누르면 현재 대기열이 펼쳐집니다. 원본 클래스와 Candy 곡 데이터가 연결되는 위치는 설계 노트에 정리했습니다. [UI 설계 노트](https://github.com/baboribo/candy-desktop/blob/main/docs/lazer-design.md)
+
 ## Windows에서 실행
 
 1. Windows 10 또는 11 x64에서 `Candy-win-x64.zip` 전체를 압축 해제합니다.
 2. `Candy` 폴더 안의 `Candy.exe`를 실행합니다. .NET 10 런타임은 배포본에 포함돼 있습니다.
-3. 홈의 **믹스 재생**으로 내장 연주곡을 들어 보거나, **YouTube Music 추천곡**에서 온라인 곡을 선택합니다.
+3. **곡 선택** 화면에서 클릭이나 위·아래 방향키로 곡을 살펴봅니다. 선택한 곡을 한 번 더 클릭하거나 Enter를 누르면 재생합니다. 곡 옆 ▶ 버튼으로 바로 들을 수도 있습니다.
 4. 처음 온라인 곡을 재생하면 **Candy · YouTube Music** 창이 열립니다. 서비스가 재생 클릭, 동의 또는 로그인을 요청하면 이 창에서 진행합니다. 메인 창으로 돌아오면 Candy 재생 바가 같은 곡의 진행 상태를 표시합니다. Google이 재생 창의 로그인을 제한하면 상단의 **기본 브라우저에서 열기**로 현재 곡을 넘길 수 있습니다. 이 경우에는 브라우저에서 재생을 조작합니다.
 
 온라인 재생에는 Microsoft Edge WebView2 Evergreen Runtime이 필요합니다. Windows에 런타임이 없으면 Microsoft 설치 프로그램을 실행한 뒤 곡을 다시 선택하세요. Google이 제공하는 콘텐츠와 재생 권한은 접속 국가, 계정, 이용권에 따라 달라집니다. [Microsoft 온라인 설치 프로그램](https://go.microsoft.com/fwlink/p/?LinkId=2124703) · [오프라인 설치 프로그램 x64](https://go.microsoft.com/fwlink/?LinkId=2124701)
@@ -18,13 +22,13 @@ Candy는 osu!framework로 만든 Windows용 비공식 YouTube Music 플레이어
 | 곡 찾기 | `Ctrl+K`로 검색을 열고 곡·아티스트를 입력한 뒤 Enter를 누릅니다. 동영상 공유 링크도 붙여넣을 수 있습니다. |
 | 온라인 재생목록이나 앨범 듣기 | 공개 YouTube Music 재생목록·앨범 링크를 검색란에 붙여넣습니다. 재생 가능한 곡을 앞에서부터 최대 200곡까지 읽고, 선택한 곡 다음부터 원래 순서대로 대기열에 넣습니다. |
 | 현재 곡 조작 | 하단의 재생 버튼 또는 Space를 누릅니다. 진행 막대를 클릭하거나 드래그해 이동합니다. `Ctrl+←`와 `Ctrl+→`로 이전·다음 곡으로 이동합니다. 텍스트 입력 중에는 Space로 띄어쓰기를 합니다. |
-| 이어서 듣기 | 곡 옆의 + 버튼으로 대기열 끝에 추가합니다. 대기열에서 곡을 선택해 그 지점부터 듣거나 × 버튼으로 제외할 수 있습니다. |
-| 셔플·반복 | 재생 버튼 왼쪽의 셔플은 남은 대기열 순서를 섞고, 오른쪽의 반복은 현재 곡을 반복합니다. |
+| 이어서 듣기 | 곡 옆의 + 버튼으로 대기열 끝에 추가합니다. 대기열에서 원하는 행의 ▶를 눌러 그 지점부터 듣거나 × 버튼으로 제외할 수 있습니다. |
+| 셔플·반복 | 재생 카드의 셔플 버튼으로 남은 대기열을 섞습니다. 경과 시간 아래의 반복 버튼은 현재 곡을 반복합니다. |
 | 곡 보관 | 하트로 좋아요를 표시합니다. 곡을 우클릭하고 **플레이리스트에 추가**를 선택하면 듣던 곡을 계속 들으면서 목록을 만들거나 기존 목록을 고를 수 있습니다. |
-| 내 플레이리스트 편집 | 왼쪽의 **플레이리스트**에서 이름을 바꾸거나 곡 순서를 조절합니다. **현재 곡 담기**와 **대기열 담기**로 듣고 있는 선곡을 보관할 수 있습니다. |
+| 내 플레이리스트 편집 | 상단 **플레이리스트**에서 이름을 바꾸거나 곡 순서를 조절합니다. **현재 곡 담기**와 **대기열 담기**로 듣고 있는 선곡을 보관할 수 있습니다. |
 | 가사 보기 | 하단 마이크 아이콘을 누릅니다. Candy 가사가 있는 곡은 원문, 등록된 발음·번역, 가수 정보를 보여 줍니다. 타이밍이 있는 줄을 클릭하면 해당 시점으로 이동합니다. |
 | 탐색 화면 이동 | 상단 화살표 또는 `Alt+←`, `Alt+→`를 사용합니다. |
-| 네트워크 없이 듣기 | 홈의 Night Drive 믹스에는 Candy Sound System의 오리지널 연주곡 4곡이 들어 있습니다. |
+| 네트워크 없이 듣기 | **Candy 오리지널**의 **믹스 재생**에는 Candy Sound System의 오리지널 연주곡 4곡이 들어 있습니다. |
 
 좋아요, 최근 재생, 개인 플레이리스트, 대기열, 볼륨과 재생 위치는 이 PC의 Candy 저장소에 남습니다. 일반 Windows 설치의 기본 위치는 `%APPDATA%\Candy`입니다. YouTube Music 계정의 보관함은 공식 재생 창에서 접근합니다.
 
@@ -32,7 +36,7 @@ Candy는 osu!framework로 만든 Windows용 비공식 YouTube Music 플레이어
 
 배포본의 `candy-server.json`에는 Candy 프로젝트 URL과 앱에 배포하는 Supabase publishable 키가 들어 있습니다. 플레이어는 `POST /functions/v1/lyrics-song`에 영상 ID를 보내 현재 가사판을 조회합니다. 서버가 보낸 판 번호와 format 3 문서, 원곡과 다른 영상의 시간 매핑을 사용합니다. 서버에 가사가 없는 곡에는 조회 결과를 안내합니다. 가사 관리는 기존 Candy 관리 사이트에서 담당합니다.
 
-참조 곡은 홈 추천의 **Big Trickcal · 코드**입니다. 재생한 뒤 마이크 아이콘을 누르면 운영 서버의 가사를 볼 수 있습니다. [참조 곡](https://music.youtube.com/watch?v=RgOQ-ArGc9s) · [Candy 서버](https://github.com/baboribo/candy-server) · [Candy 관리 사이트](https://github.com/baboribo/candy-admin) · [Candy Android](https://github.com/baboribo/music-prototype-android)
+참조 곡은 **곡 선택 → YouTube Music 추천곡**의 **Big Trickcal · 코드**입니다. 재생한 뒤 마이크 아이콘을 누르면 운영 서버의 가사를 볼 수 있습니다. [참조 곡](https://music.youtube.com/watch?v=RgOQ-ArGc9s) · [Candy 서버](https://github.com/baboribo/candy-server) · [Candy 관리 사이트](https://github.com/baboribo/candy-admin) · [Candy Android](https://github.com/baboribo/music-prototype-android)
 
 ## 소스 빌드
 
@@ -56,10 +60,8 @@ Candy는 osu!framework로 만든 Windows용 비공식 YouTube Music 플레이어
 
 ## 구현과 검증
 
-osu!lazer의 곡 선택 패널에서 호버와 선택을 구분하는 방식, 화면 진입과 복귀 시 감속하는 모션을 참고했습니다. Candy에서는 행의 강조색과 위치를 전환하고, 탐색 화면을 바꿀 때도 하단 재생 바가 같은 위치를 유지합니다. [osu!lazer 선택 패널](https://github.com/ppy/osu/blob/master/osu.Game/Screens/Select/Panel.cs) · [osu!lazer 곡 선택 화면](https://github.com/ppy/osu/blob/master/osu.Game/Screens/Select/SongSelect.cs)
-
 2026년 12월 4일 기준으로 osu!framework 2026.1203.0, Microsoft.Web.WebView2 1.0.4370.26을 사용했습니다. 프레임워크가 가져오는 이미지 디코더는 보안 수정판 ImageSharp 3.2.1로 고정했습니다. 일부 간접 의존성은 최신 프레임워크 배포본에서도 오래된 버전을 사용합니다. 목록과 유지보수 확인 결과, BASS를 포함한 재배포 조건은 `THIRD-PARTY-NOTICES.md`와 `licenses`에 들어 있습니다. [osu!framework](https://github.com/ppy/osu-framework) · [WebView2 릴리스](https://learn.microsoft.com/microsoft-edge/webview2/release-notes/)
 
-실제 YouTube Music 검색 결과, 12곡짜리 앨범, 55곡 및 200곡 재생목록 가져오기를 확인했습니다. Candy 운영 서버에서 참조 곡의 12판을 받아 원문·번역·강조가 표시됐고 가사를 눌러 재생 위치를 변경했습니다. Windows x64 실행 파일을 Wine에서 구동해 화면, 내장곡 재생·일시 정지, 트랙 이동을 확인했습니다. WebView2와 Candy의 재생 제어 코드는 실제 Chromium 미디어 요소에서 재생, 일시 정지, 탐색, 음량과 종료 이벤트를 검증했습니다.
+Windows CI는 소스에서 자체 포함 ZIP을 만든 뒤 압축을 풀고 실제 실행 파일 두 개를 시작합니다. 재생 창의 WebView2 준비 메시지와 메인 창에서 내장곡의 재생 시간이 증가하는 것을 확인합니다. YouTube Music 참조 영상의 온라인 재생 결과는 실행 로그에 별도로 남깁니다. [Windows 검증 기록](https://github.com/baboribo/candy-desktop/actions/workflows/windows.yml)
 
-Windows 실기에서 YouTube Music의 곡이 스피커로 출력되는 전체 과정은 미검증입니다. 빌드 환경의 네트워크가 공식 음악 재생 페이지 연결을 HTTP 403으로 막았고, Wine은 WebView2 런타임을 인식하지 못했습니다.
+실제 YouTube Music 검색과 공개 앨범 12곡, 재생목록 55곡 및 200곡 가져오기를 검증했습니다. Candy 운영 서버에서 참조 곡의 12판을 받아 원문과 번역을 표시했고, 시간표가 있는 가사 줄을 누르면 플레이어 위치가 해당 시점으로 이동하는 것을 확인했습니다.

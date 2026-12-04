@@ -5,7 +5,10 @@ using osu.Framework.Allocation;
 using osu.Framework.Configuration;
 using osu.Framework.Graphics;
 using osu.Framework.Graphics.Containers;
-using osu.Framework.Graphics.Cursor;
+using osu.Game.Graphics.Cursor;
+using osu.Game.Graphics;
+using osu.Game.Graphics.UserInterface;
+using osu.Game.Overlays;
 using osu.Framework.Graphics.Shapes;
 using osu.Framework.Graphics.Sprites;
 using osu.Framework.Graphics.UserInterface;
@@ -19,19 +22,25 @@ namespace Candy.Desktop;
 
 public partial class CandyGame : Game
 {
-    private const float transportHeight = 91;
+    private const float transportHeight = TransportBar.BarHeight;
     private MusicSession session = null!;
     private PlaylistLibrary playlists = null!;
     private readonly Container screen = new() { RelativeSizeAxes = Axes.Both, Masking = true };
-    private readonly List<Page> history = [Page.Discover];
+    private sealed class HistoryEntry(Page page)
+    {
+        public Page Page { get; } = page;
+        public (string? SongId, int Index, double Scroll)? Position { get; set; }
+    }
+
+    private readonly List<HistoryEntry> history = [new(Page.Discover)];
     private int historyIndex;
     private Drawable? view;
-    private NavigationRail rail = null!;
-    private PageHeader header = null!;
+    private TransitionLayer? activeLayer;
+    private PlayerToolbar toolbar = null!;
     private Container toast = null!;
     private SpriteText toastText = null!;
     private string previousMessage = "";
-    private Page CurrentPage => history[historyIndex];
+    private Page CurrentPage => history[historyIndex].Page;
 
     protected override IDictionary<FrameworkSetting, object> GetFrameworkConfigDefaults() => new Dictionary<FrameworkSetting, object>
     {
@@ -40,10 +49,24 @@ public partial class CandyGame : Game
         [FrameworkSetting.FrameSync] = FrameSync.VSync,
     };
 
+    private readonly OsuMenuSamples menuSamples = new();
+
+    protected override IReadOnlyDependencyContainer CreateChildDependencies(IReadOnlyDependencyContainer parent)
+    {
+        var dependencies = new DependencyContainer(base.CreateChildDependencies(parent));
+        dependencies.Cache(new OsuColour());
+        dependencies.Cache(new OverlayColourProvider(OverlayColourScheme.Blue));
+        dependencies.Cache(menuSamples);
+        return dependencies;
+    }
+
     [BackgroundDependencyLoader]
     private void load()
     {
         Resources.AddStore(new NamespacedResourceStore<byte[]>(new DllResourceStore(GetType().Assembly), "Resources"));
+        foreach (var face in new[] { "Inter/Inter-Regular", "Inter/Inter-SemiBold", "Inter/Inter-Bold", "Noto/Noto-Hangul" })
+            AddFont(Resources, "Fonts/" + face);
+        Add(menuSamples);
         var type = new FontStore(Host.Renderer, scaleAdjust: 64, minFilterMode: osu.Framework.Graphics.Textures.TextureFilteringMode.Linear);
         Fonts.AddStore(type);
         foreach (var face in new[] { "Candy-Regular", "Candy-Bold", "Candy-BoldItalic" }) AddFont(Resources, "Fonts/" + face, type);
@@ -54,8 +77,7 @@ public partial class CandyGame : Game
         string dataPath = Host.Storage.GetFullPath(string.Empty);
         session = new MusicSession(Audio.Tracks, job => Scheduler.Add(job), dataPath);
         playlists = new PlaylistLibrary(dataPath);
-        rail = new NavigationRail(session, Navigate);
-        header = new PageHeader(() => historyStep(-1), () => historyStep(1), () => Navigate(Page.Search));
+        toolbar = new PlayerToolbar(Navigate, () => historyStep(-1), () => historyStep(1));
         toastText = Look.Text("", 16, Look.Light, true);
         toastText.MaxWidth = 700; toastText.Truncate = true;
         toastText.Margin = new MarginPadding { Horizontal = 15, Vertical = 10 };
@@ -63,15 +85,15 @@ public partial class CandyGame : Game
         {
             Anchor = Anchor.BottomCentre, Origin = Anchor.BottomCentre, Y = -transportHeight - 13,
             AutoSizeAxes = Axes.Both, Alpha = 0, Masking = true, CornerRadius = 6,
-            BorderThickness = 1, BorderColour = Look.C("#4D5A45"), Children = [Look.Fill("#282F26"), toastText],
+            BorderThickness = 1, BorderColour = Look.PinkTheme.Dark1, Children = [Look.Fill("#3F2E40"), toastText],
         };
         Add(new DrawSizePreservingFillContainer
         {
             TargetDrawSize = new Vector2(1280, 780),
-            Child = new SongMenuLayer
+            Child = new OsuContextMenuContainer
             {
                 RelativeSizeAxes = Axes.Both,
-                Child = new TooltipContainer
+                Child = new OsuTooltipContainer(null!)
                 {
                     RelativeSizeAxes = Axes.Both,
                     Children =
@@ -79,19 +101,11 @@ public partial class CandyGame : Game
                         Look.Fill(Look.Ink),
                         new Container
                         {
-                            RelativeSizeAxes = Axes.Both, Padding = new MarginPadding { Bottom = transportHeight },
-                            Children = [
-                                rail,
-                                new Container
-                                {
-                                    RelativeSizeAxes = Axes.Both, Padding = new MarginPadding { Left = NavigationRail.RailWidth },
-                                    Children = [
-                                        new Container { RelativeSizeAxes = Axes.Both, Padding = new MarginPadding { Top = 64 }, Child = screen },
-                                        header
-                                    ]
-                                }
-                            ]
+                            RelativeSizeAxes = Axes.Both,
+                            Padding = new MarginPadding { Top = PlayerToolbar.BarHeight, Bottom = transportHeight },
+                            Child = screen
                         },
+                        toolbar,
                         new TransportBar(session, Navigate),
                         toast
                     ]
@@ -124,8 +138,9 @@ public partial class CandyGame : Game
             if (focus) (view as ContentView)?.FocusSearch();
             return;
         }
+        rememberPage();
         if (historyIndex < history.Count - 1) history.RemoveRange(historyIndex + 1, history.Count - historyIndex - 1);
-        history.Add(page);
+        history.Add(new HistoryEntry(page));
         if (history.Count > 80) history.RemoveAt(0);
         historyIndex = history.Count - 1;
         renderPage(focus);
@@ -135,23 +150,34 @@ public partial class CandyGame : Game
     {
         var next = Math.Clamp(historyIndex + by, 0, history.Count - 1);
         if (next == historyIndex) return;
+        rememberPage();
         historyIndex = next;
-        renderPage(false);
+        renderPage(false, Math.Sign(by));
     }
 
-    private void renderPage(bool focus)
+    private void rememberPage()
     {
-        screen.Clear();
+        if (view is ContentView content)
+            history[historyIndex].Position = content.NavigationPosition;
+    }
+
+    private void renderPage(bool focus, int direction = 1)
+    {
+        // The transport stays outside both layers, and only the incoming layer accepts input.
+        activeLayer?.Leave(direction);
         view = CurrentPage switch
         {
             Page.Lyrics => new LyricsView(session),
             Page.Playlists => new PlaylistsView(session, playlists),
             _ => new ContentView(session, CurrentPage, page => navigateTo(page, false)) { SaveToPlaylist = choosePlaylist },
         };
-        screen.Add(view);
+        activeLayer = new TransitionLayer(view);
+        screen.Add(activeLayer);
+        activeLayer.Arrive(direction);
+        if (view is ContentView content && history[historyIndex].Position is { } position)
+            content.RestoreNavigationPosition(position.SongId, position.Index, position.Scroll);
         if (focus) (view as ContentView)?.FocusSearch();
-        rail.Select(CurrentPage);
-        header.SetPage(CurrentPage, historyIndex > 0, historyIndex + 1 < history.Count);
+        toolbar.SetPage(CurrentPage, historyIndex > 0, historyIndex + 1 < history.Count);
     }
 
     private void choosePlaylist(Song song)
@@ -194,7 +220,38 @@ public partial class CandyGame : Game
     protected override void Update()
     {
         base.Update();
-        session?.Tick();
+        if (session != null)
+        {
+            session.Tick();
+            Audio.Samples.Volume.Value = session.Volume;
+        }
+    }
+
+    private partial class TransitionLayer : Container
+    {
+        private bool leaving;
+        public override bool PropagatePositionalInputSubTree => !leaving && base.PropagatePositionalInputSubTree;
+        public override bool PropagateNonPositionalInputSubTree => !leaving && base.PropagateNonPositionalInputSubTree;
+
+        public TransitionLayer(Drawable page)
+        {
+            RelativeSizeAxes = Axes.Both;
+            Child = page;
+        }
+
+        public void Arrive(int direction)
+        {
+            this.MoveToX(direction * 32).MoveToX(0, 320, Easing.OutQuint);
+            this.FadeInFromZero(240, Easing.OutQuint);
+        }
+
+        public void Leave(int direction)
+        {
+            leaving = true;
+            this.MoveToX(-direction * 18, 160, Easing.OutQuint);
+            this.FadeOut(150, Easing.OutQuint);
+            Expire();
+        }
     }
 
     protected override void Dispose(bool isDisposing)

@@ -4,24 +4,39 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Candy.Desktop.Logic;
+using osu.Framework.Allocation;
 using osu.Framework.Graphics;
+using osu.Framework.Graphics.Cursor;
+using osu.Framework.Graphics.Textures;
+using osu.Framework.Localisation;
 using osu.Framework.Graphics.Containers;
 using osu.Framework.Graphics.Shapes;
 using osu.Framework.Graphics.Sprites;
 using osu.Framework.Graphics.UserInterface;
 using osu.Framework.Input.Events;
+using osu.Game.Graphics;
+using osu.Game.Graphics.Sprites;
+using osu.Game.Graphics.Containers;
+using osu.Game.Overlays;
+using osu.Game.Overlays.Comments;
+using osuTK.Graphics;
 using osuTK;
 
 namespace Candy.Desktop.UI;
 
 public partial class LyricsView : CompositeDrawable
 {
+    // OverlayHeader, OverlayTitle and HeaderButton consume the same colour dependency as in osu.Game.
+    [Cached] private readonly OverlayColourProvider colourProvider = Look.Plum;
     private readonly MusicSession session;
-    private readonly SpriteText title, detail;
+    private readonly SpriteText title, detail, source;
+    private readonly Container album, cover, readingPane, body;
+    private readonly LyricsHeaderButton follow;
+    private TextureStore textures = null!;
     private readonly FillFlowContainer rows;
-    private readonly BasicScrollContainer scroll;
+    private readonly LyricsScroll scroll;
     private readonly List<LyricRow> lyricRows = [];
-    private readonly IconControl follow, retry;
+    private readonly LyricsHeaderButton retry;
     private CancellationTokenSource? request;
     private LyricsDocument? document;
     private string? video;
@@ -33,41 +48,71 @@ public partial class LyricsView : CompositeDrawable
         this.session = session;
         RelativeSizeAxes = Axes.Both;
         Masking = true;
-        var label = Look.Text("CANDY LYRICS", 13, Look.Lime, true);
-        label.Position = new Vector2(30, 14);
-        title = Look.Text("가사", 35, bold: true);
-        title.Truncate = true;
-        title.RelativeSizeAxes = Axes.X;
-        detail = Look.Text("", 15, Look.Muted);
-        detail.Position = new Vector2(30,74);
-        follow = new IconControl(FontAwesome.Solid.Crosshairs, "현재 가사 따라가기", ToggleFollow)
-        { Origin = Anchor.TopRight, Anchor = Anchor.TopRight, Position = new Vector2(-75,34) };
-        retry = new IconControl(FontAwesome.Solid.SyncAlt, "가사 새로고침", Reload)
-        { Origin = Anchor.TopRight, Anchor = Anchor.TopRight, Position = new Vector2(-30,34) };
-        InternalChildren =
-        [
-            label,
-            new Container { RelativeSizeAxes = Axes.X, Height = 46, Y = 32,
-                Padding = new MarginPadding { Left = 30, Right = 125 }, Child = title },
-            detail, follow, retry,
-            new Container { RelativeSizeAxes = Axes.Both, Padding = new MarginPadding { Left = 30, Top = 104, Right = 30, Bottom = 12 },
-                Child = scroll = new BasicScrollContainer { RelativeSizeAxes = Axes.Both, ScrollbarOverlapsContent = true,
-                    Child = rows = new FillFlowContainer { RelativeSizeAxes = Axes.X, AutoSizeAxes = Axes.Y,
-                        Direction = FillDirection.Vertical, Padding = new MarginPadding { Right = 12, Bottom = 48 }, Spacing = new Vector2(0, 6) } } }
-        ];
+        var songTitle = title = Look.Text("", 32, Look.Light, true);
+        songTitle.Truncate = true;
+        songTitle.RelativeSizeAxes = Axes.X;
+        detail = Look.Text("", 19, Look.Muted);
+        detail.Truncate = true;
+        detail.RelativeSizeAxes = Axes.X;
+
+        cover = new Container { RelativeSizeAxes = Axes.X, Masking = true, CornerRadius = 12 };
+        var record = new FillFlowContainer { RelativeSizeAxes = Axes.X, AutoSizeAxes = Axes.Y,
+            Direction = FillDirection.Vertical, Spacing = new Vector2(0, 8), Children = [cover, title, detail] };
+        album = new Container { RelativeSizeAxes = Axes.Y, Padding = new MarginPadding { Horizontal = 24, Top = 28 },
+            Child = record };
+        var heading = new LyricsHeader();
+        source = Look.Text("", 14, Look.Muted);
+        source.Position = new Vector2(52, 65);
+        follow = new LyricsHeaderButton(FontAwesome.Solid.CheckSquare, "현재 줄 따라가기", () => SetFollowing(!following));
+        retry = new LyricsHeaderButton(FontAwesome.Solid.SyncAlt, "새로고침", Reload) { TooltipText = "Candy 가사를 다시 불러오기" };
+        var controls = new FillFlowContainer
+        {
+            Anchor = Anchor.TopRight, Origin = Anchor.TopRight, AutoSizeAxes = Axes.Both,
+            Position = new Vector2(-22, 63), Direction = FillDirection.Horizontal, Spacing = new Vector2(8, 0),
+            Children = [follow, retry]
+        };
+        scroll = new LyricsScroll(() => SetFollowing(false)) { RelativeSizeAxes = Axes.Both, ScrollbarOverlapsContent = true,
+            Child = rows = new FillFlowContainer { RelativeSizeAxes = Axes.X, AutoSizeAxes = Axes.Y,
+                Direction = FillDirection.Vertical, Padding = new MarginPadding { Left = 14, Top = 6, Right = 17, Bottom = 38 },
+                Spacing = new Vector2(0, 4) } };
+        readingPane = new Container { RelativeSizeAxes = Axes.Both, Child = new Container
+        {
+            RelativeSizeAxes = Axes.Both, Masking = true, CornerRadius = 12,
+            Children =
+            [
+                new Box { RelativeSizeAxes = Axes.Both, Colour = Look.Plum.Background6 },
+                heading, source, controls,
+                new Box { Y = 92, RelativeSizeAxes = Axes.X, Height = 1, Colour = Look.Plum.Background3 },
+                new Container { RelativeSizeAxes = Axes.Both, Padding = new MarginPadding { Top = 94, Bottom = 8 }, Child = scroll }
+            ]
+        } };
+        InternalChild = body = new Container
+        {
+            RelativeSizeAxes = Axes.Both, Padding = new MarginPadding { Left = 16, Right = 24, Top = 18, Bottom = 18 },
+            Children = [album, readingPane]
+        };
     }
+
+    [BackgroundDependencyLoader]
+    private void Load(TextureStore store) => textures = store;
 
     protected override void LoadComplete()
     {
         base.LoadComplete();
         session.Changed += Changed;
         Reload();
+        body.FadeInFromZero(350, Easing.OutQuint);
+        body.MoveToY(8).MoveToY(0, 350, Easing.OutQuint);
     }
 
     private void Changed()
     {
         if (session.Current?.Id != video) Reload();
-        else if (session.Current != null) title.Text = session.Current.Title;
+        else if (session.Current != null)
+        {
+            title.Text = session.Current.Title;
+            detail.Text = session.Current.Artist;
+        }
     }
 
     private void Reload()
@@ -79,10 +124,13 @@ public partial class LyricsView : CompositeDrawable
         video = song?.Id;
         title.Text = song?.Title ?? "가사";
         detail.Text = song?.Artist ?? "";
+        cover.Clear();
+        if (song != null) cover.Add(new ContentCover(textures, song) { RelativeSizeAxes = Axes.Both });
+        source.Text = song is { IsOnline: true } ? "Candy" : "";
         active = -1;
         document = null;
         lyricRows.Clear();
-        following = true;
+        SetFollowing(true, false);
         rows.Clear();
         scroll.ScrollTo(0, false);
         follow.Hide();
@@ -116,12 +164,13 @@ public partial class LyricsView : CompositeDrawable
             rows.Clear();
             if (lyrics == null) { Status(message); return; }
             document = lyrics;
-            detail.Text = $"{session.Current?.Artist}   ·   Candy {lyrics.Revision}판";
-            if (lyrics.CanSync) { follow.Show(); follow.Tint = Look.Lime; }
+            source.Text = $"Candy   ·   {lyrics.Revision}판";
+            if (lyrics.CanSync) follow.Show();
             for (int i = 0; i < lyrics.Lines.Count; i++)
             {
                 int index = i;
-                var row = new LyricRow(lyrics.Lines[i], lyrics.SeekTime(i, session.Position) == null ? null :
+                var start = lyrics.SeekTime(i, session.Position);
+                var row = new LyricRow(lyrics.Lines[i], start, start == null ? null :
                     () => { if (lyrics.SeekTime(index, session.Position) is double t) session.Seek(t); });
                 lyricRows.Add(row);
                 rows.Add(row);
@@ -139,11 +188,23 @@ public partial class LyricsView : CompositeDrawable
         rows.Add(text);
     }
 
-    private void ToggleFollow()
+    private void SetFollowing(bool value, bool jump = true)
     {
-        following = !following;
-        follow.Tint = following ? Look.Lime : Look.Muted;
-        if (following && active >= 0) FollowActive();
+        following = value;
+        follow.Glyph = value ? FontAwesome.Solid.CheckSquare : FontAwesome.Regular.Square;
+        follow.Label = value ? "현재 줄 따라가는 중" : "현재 줄로 이동";
+        follow.TooltipText = value ? "자동 스크롤 끄기" : "현재 가사로 돌아가 자동 스크롤 켜기";
+        if (value && jump && active >= 0) FollowActive();
+    }
+
+    protected override void Update()
+    {
+        base.Update();
+        float width = Math.Clamp(DrawWidth * 0.285f, 200, 332);
+        if (album.Width == width) return;
+        album.Width = width;
+        cover.Height = width - album.Padding.TotalHorizontal;
+        readingPane.Padding = new MarginPadding { Left = width + 12 };
     }
 
     protected override void UpdateAfterChildren()
@@ -174,57 +235,136 @@ public partial class LyricsView : CompositeDrawable
         base.Dispose(isDisposing);
     }
 
-    private partial class LyricRow : ClickableContainer
+    // Uses the original osu.Game/Overlays header layout, inset, icon metrics, and title background.
+    private partial class LyricsHeader : OverlayHeader
     {
-        private readonly Box highlight;
-        private readonly SpriteText original;
+        protected override OverlayTitle CreateTitle() => new LyricsTitle();
+
+        private partial class LyricsTitle : OverlayTitle
+        {
+            public LyricsTitle()
+            {
+                Title = "가사";
+                Description = "재생 중인 곡의 가사";
+                Icon = FontAwesome.Solid.MicrophoneAlt;
+            }
+        }
+    }
+
+    // The button frame and its 200 ms hover handling are osu.Game/Overlays/Comments/HeaderButton.
+    // Layout uses the icon + caption contract of CommentsHeader.ShowDeletedButton. Actions operate on Candy state.
+    private partial class LyricsHeaderButton : HeaderButton, IHasTooltip
+    {
+        private readonly Action invoke;
+        private readonly SpriteIcon icon;
+        private readonly OsuSpriteText text;
+        public LocalisableString TooltipText { get; set; }
+        public string Label { set => text.Text = value; }
+        public IconUsage Glyph { set => icon.Icon = value; }
+
+        public LyricsHeaderButton(IconUsage glyph, string label, Action invoke)
+        {
+            this.invoke = invoke;
+            Add(new FillFlowContainer
+            {
+                AutoSizeAxes = Axes.Both, Direction = FillDirection.Horizontal, Spacing = new Vector2(5, 0),
+                Children =
+                [
+                    icon = new SpriteIcon { Anchor = Anchor.CentreLeft, Origin = Anchor.CentreLeft, Size = new Vector2(10), Icon = glyph },
+                    text = new OsuSpriteText { Anchor = Anchor.CentreLeft, Origin = Anchor.CentreLeft,
+                        Font = OsuFont.GetFont(size: 12, weight: FontWeight.SemiBold), Text = label }
+                ]
+            });
+        }
+
+        protected override bool OnClick(ClickEvent e) { invoke(); return true; }
+    }
+
+    private partial class LyricsScroll(Action manualScroll) : OsuScrollContainer
+    {
+        protected override void OnUserScroll(double value, bool animated = true, double? distanceDecay = null)
+        {
+            manualScroll();
+            base.OnUserScroll(value, animated, distanceDecay);
+        }
+
+        protected override bool OnDragStart(DragStartEvent e)
+        {
+            bool accepted = base.OnDragStart(e);
+            if (accepted) manualScroll();
+            return accepted;
+        }
+
+    }
+
+    // osu.Game/Overlays/Music/PlaylistItem uses a zero-delay hover marquee, yellow/white
+    // selection tint (100 ms), and a click callback. Candy binds these to a line on the song clock.
+    private partial class LyricRow : OsuHoverContainer
+    {
+        private readonly MarqueeContainer original;
+        private readonly SpriteText? stamp;
         private readonly bool canSeek;
 
-        public LyricRow(LyricLine line, Action? seek)
+        // The song text keeps its independent playing selection tint while the line timestamp receives hover feedback.
+        protected override IEnumerable<Drawable> EffectTargets => stamp != null ? [stamp] : [];
+
+        public LyricRow(LyricLine line, double? at, Action? seek)
         {
             RelativeSizeAxes = Axes.X;
             AutoSizeAxes = Axes.Y;
-            Masking = true;
-            CornerRadius = 4;
             canSeek = seek != null;
             Action = seek;
-            Add(highlight = Look.Fill("#222A20"));
-            highlight.Alpha = 0;
-            var group = new FillFlowContainer { RelativeSizeAxes = Axes.X, AutoSizeAxes = Axes.Y,
-                Direction = FillDirection.Vertical, Padding = new MarginPadding { Horizontal = 15, Vertical = 10 },
-                Spacing = new Vector2(0,2) };
-            Add(group);
-            SpriteText Line(string value, float size, string ink, bool bold = false)
+            IdleColour = Look.Plum.Light2;
+            HoverColour = Look.Plum.Content1;
+            if (at is { } time)
             {
-                var t = Look.Text(value, size, ink, bold);
-                t.RelativeSizeAxes = Axes.X;
-                t.AllowMultiline = true;
-                group.Add(t);
-                return t;
+                stamp = Look.Text($"{(int)time/60}:{(int)time%60:00}", 15, Look.Muted, true);
+                stamp.Position = new Vector2(14, 16);
+                Add(stamp);
             }
-            if (line.Singer.Length > 0) Line(line.Singer, 15, Look.Lime, true);
-            original = Line(line.Original.Length > 0 ? line.Original : "⋯", 29, Look.Light, true);
-            if (line.Reading.Length > 0) Line(line.Reading, 17, "#BAC5B1");
-            if (line.Translation.Length > 0) Line(line.Translation,19,Look.Muted);
-            if (line.Background.Length > 0) Line(line.Background,16,Look.Muted);
+            var group = new FillFlowContainer { RelativeSizeAxes = Axes.X, AutoSizeAxes = Axes.Y,
+                Direction = FillDirection.Vertical, Padding = new MarginPadding { Left = at == null ? 16 : 64, Right = 14, Vertical = 10 },
+                Spacing = new Vector2(0, 2) };
+            Add(group);
+            void Line(string value, float size, Color4 ink, FontWeight weight = FontWeight.Regular)
+            {
+                group.Add(new OsuSpriteText { Text = value, Font = OsuFont.GetFont(size: size, weight: weight),
+                    Colour = ink, RelativeSizeAxes = Axes.X, AllowMultiline = true });
+            }
+            if (line.Singer.Length > 0) Line(line.Singer, 14, Look.PinkTheme.Light1, FontWeight.Bold);
+            original = new MarqueeContainer
+            {
+                RelativeSizeAxes = Axes.X, InitialMoveDelay = 0, AllowScrolling = false,
+                CreateContent = () => new OsuSpriteText {
+                    Text = line.Original.Length > 0 ? line.Original : "⋯",
+                    Font = OsuFont.GetFont(size: 26, weight: FontWeight.Regular)
+                }
+            };
+            group.Add(new Container { RelativeSizeAxes = Axes.X, AutoSizeAxes = Axes.Y, Masking = true, Child = original });
+            if (line.Reading.Length > 0) Line(line.Reading, 15, Look.Plum.Light3);
+            if (line.Translation.Length > 0) Line(line.Translation, 18, Look.Plum.Content2);
+            if (line.Background.Length > 0) Line(line.Background, 15, Look.Plum.Light3);
+            TooltipText = line.Original;
         }
 
-        public void SetCurrent(bool selected)
-        {
-            highlight.FadeTo(selected ? 1f : 0f, 200, Easing.OutQuint);
-            original.FadeColour(Look.C(selected ? Look.Lime : Look.Light), 220, Easing.OutQuint);
-        }
+        [Resolved] private OsuColour colours { get; set; } = null!;
+
+        public void SetCurrent(bool selected) =>
+            original.FadeColour(selected ? colours.Yellow : Color4.White, 100);
 
         protected override bool OnHover(HoverEvent e)
         {
-            if (canSeek) original.MoveToX(3, 140, Easing.OutQuint);
-            return base.OnHover(e);
+            original.AllowScrolling = true;
+            base.OnHover(e);
+            return true;
         }
 
         protected override void OnHoverLost(HoverLostEvent e)
         {
-            if (canSeek) original.MoveToX(0, 140, Easing.OutQuint);
+            original.AllowScrolling = false;
             base.OnHoverLost(e);
         }
+
+        protected override bool OnClick(ClickEvent e) => canSeek && base.OnClick(e);
     }
 }

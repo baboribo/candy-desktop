@@ -1,7 +1,13 @@
+using System.Runtime.CompilerServices;
 using Candy.Desktop.Logic;
 using osu.Framework.Allocation;
 using osu.Framework.Graphics;
 using osu.Framework.Graphics.Containers;
+using osu.Framework.Graphics.Colour;
+using osu.Framework.Input.Events;
+using osu.Game.Graphics.Containers;
+using osu.Game.Screens.Select;
+using osuTK.Input;
 using osu.Framework.Graphics.Shapes;
 using osu.Framework.Graphics.Sprites;
 using osu.Framework.Graphics.Textures;
@@ -20,22 +26,35 @@ public partial class ContentView : CompositeDrawable
     private readonly Page page;
     private readonly Action<Page> navigate;
     private readonly List<ContentTrackRow> rows = new();
+    private static readonly ConditionalWeakTable<MusicSession, HashSet<(Page, string)>> groupPreferences = new();
+    private readonly HashSet<(Page, string)> collapsedGroups;
     private readonly FillFlowContainer<Drawable> body = new()
     {
-        RelativeSizeAxes = Axes.X, AutoSizeAxes = Axes.Y, Direction = FillDirection.Vertical,
-        Padding = new MarginPadding { Top = 12, Bottom = 16, Left = 30, Right = 30 },
+        RelativeSizeAxes = Axes.X,
+        AutoSizeAxes = Axes.Y,
+        Direction = FillDirection.Vertical,
+        Padding = new MarginPadding { Top = 3, Bottom = 12, Left = 7, Right = 20 },
     };
     private readonly FillFlowContainer<Drawable> results = new()
     {
-        RelativeSizeAxes = Axes.X, AutoSizeAxes = Axes.Y, Direction = FillDirection.Vertical
+        RelativeSizeAxes = Axes.X,
+        AutoSizeAxes = Axes.Y,
+        Direction = FillDirection.Vertical
     };
     private IReadOnlyList<Song> renderedSongs = Array.Empty<Song>();
     private string? renderedState;
     private SearchInput? search;
+    private string shownQuery = "";
     private ContentButton? webSearch;
     private TextureStore textures = null!;
     private ContentHero? hero;
-    private ContentPicks? picks;
+    private readonly OsuScrollContainer scroll = new() { RelativeSizeAxes = Axes.Both, ScrollbarOverlapsContent = true };
+    private int selectedIndex = -1;
+    private bool keyboardSelected;
+    private string? observedCurrent;
+    private (string? SongId, int Index, double Scroll)? restore;
+    public (string? SongId, int Index, double Scroll) NavigationPosition => (selectedSong()?.Id, selectedIndex, scroll.Current);
+    public void RestoreNavigationPosition(string? songId, int index, double scroll) => restore = (songId, index, scroll);
     private bool focusRequested;
 
     public ContentView(MusicSession session, Page page, Action<Page> navigate)
@@ -43,6 +62,7 @@ public partial class ContentView : CompositeDrawable
         this.session = session;
         this.page = page;
         this.navigate = navigate;
+        collapsedGroups = groupPreferences.GetOrCreateValue(session);
         RelativeSizeAxes = Axes.Both;
         Masking = true;
     }
@@ -51,85 +71,182 @@ public partial class ContentView : CompositeDrawable
     private void load(TextureStore textures)
     {
         this.textures = textures;
-        InternalChild = new ContentScroll
+        InternalChild = hero = new ContentHero(session, textures, toggleSelected, term => { session.Search(term); navigate(Page.Search); });
+
+        var pane = new Container
         {
-            RelativeSizeAxes = Axes.Both, ScrollbarVisible = true, ScrollbarOverlapsContent = true, Child = body,
+            RelativeSizeAxes = Axes.Both,
+            Width = .53f,
+            Anchor = Anchor.TopRight,
+            Origin = Anchor.TopRight,
         };
+        AddInternal(pane);
+        pane.Add(new Box
+        {
+            RelativeSizeAxes = Axes.Both,
+            Colour = ColourInfo.GradientHorizontal(Look.C("#281D2A86"), Look.C("#221923EF"))
+        });
+        var title = page switch
+        {
+            Page.Discover => "음악 선택",
+            Page.Search => "음악 검색",
+            Page.Queue => "재생 대기열",
+            Page.Saved => "좋아요 표시한 곡",
+            _ => "최근 재생"
+        };
+        var heading = Look.Text(title, 30, "#FFF7FC", true);
+        heading.Position = new Vector2(25, 12);
+        var shortcutIcons = new[]
+        {
+            Look.Icon(FontAwesome.Solid.ArrowUp, 10, "#D6BFD0"),
+            Look.Icon(FontAwesome.Solid.ArrowDown, 10, "#D6BFD0")
+        };
+        var keyHint = new FillFlowContainer
+        {
+            Anchor = Anchor.TopRight,
+            Origin = Anchor.TopRight,
+            Position = new Vector2(-24, 25),
+            AutoSizeAxes = Axes.Both,
+            Direction = FillDirection.Horizontal,
+            Spacing = new Vector2(4, 0)
+        };
+        foreach (var icon in shortcutIcons)
+        {
+            icon.Anchor = icon.Origin = Anchor.CentreLeft;
+            keyHint.Add(icon);
+        }
+        var hint = Look.Text("선택    Enter  재생", 14, "#DEC9D9", true);
+        hint.Anchor = hint.Origin = Anchor.CentreLeft;
+        keyHint.Add(hint);
+        bool hasFilter = page == Page.Discover || page == Page.Search;
+        float headerHeight = hasFilter ? 100 : 55;
+        var header = new Container { RelativeSizeAxes = Axes.X, Height = headerHeight };
+        header.Add(new Container
+        {
+            RelativeSizeAxes = Axes.Both,
+            Width = 1.12f,
+            X = 6,
+            Y = -5,
+            Masking = true,
+            CornerRadius = 13,
+            Shear = new Vector2(.2f, 0),
+            Child = Look.Fill("#322535F0"),
+        });
+        header.AddRange([heading, keyHint]);
+        if (page == Page.Discover)
+            header.Add(new ContentGenres(q => { session.Search(q); navigate(Page.Search); })
+            { Position = new Vector2(25, 55) });
+        if (page == Page.Search)
+            header.Add(new Container
+            {
+                Y = 50,
+                RelativeSizeAxes = Axes.X,
+                Height = 42,
+                Padding = new MarginPadding { Left = 24, Right = 17 },
+                Child = buildSearch()
+            });
+        pane.Add(new Container
+        {
+            RelativeSizeAxes = Axes.Both,
+            Padding = new MarginPadding { Top = headerHeight + 2 },
+            Child = scroll
+        });
+        scroll.Add(body);
+        pane.Add(header);
     }
 
     protected override void LoadComplete()
     {
         base.LoadComplete();
-        switch (page)
-        {
-            case Page.Discover:
-                body.Add(hero = new ContentHero(session, textures));
-                body.Add(new ContentGenres(q => { session.Search(q); navigate(Page.Search); }));
-                body.Add(picks = new ContentPicks(session, textures, song => SaveToPlaylist?.Invoke(song)));
-                break;
-            case Page.Search:
-                body.Add(pageHeader("SEARCH", "음악 검색"));
-                body.Add(buildSearch());
-                break;
-            case Page.Saved:
-                body.Add(pageHeader("LIBRARY", "좋아요 표시한 곡"));
-                break;
-            case Page.History:
-                body.Add(pageHeader("LISTENING HISTORY", "최근 재생"));
-                break;
-            case Page.Queue:
-                body.Add(pageHeader("PLAY QUEUE", "재생 대기열"));
-                break;
-        }
         body.Add(results);
         session.Changed += onSessionChanged;
         refresh();
-        body.FadeInFromZero(270, Easing.OutQuint);
-        body.MoveToY(12).MoveToY(0, 360, Easing.OutQuint);
+        body.FadeInFromZero(260, Easing.OutQuint);
+        body.MoveToX(36).MoveToX(0, 400, Easing.OutQuint);
     }
 
-    private void onSessionChanged() => Scheduler.AddOnce(refresh);
-
+    private void onSessionChanged()
+    {
+        // Wedge title/artist links can submit a different query while this screen is already open.
+        if (search != null && shownQuery != session.Query)
+            search.Text = shownQuery = session.Query;
+        Scheduler.AddOnce(refresh);
+    }
     public void FocusSearch() => focusRequested = true;
+    private Song? selectedSong() => (uint)selectedIndex < rows.Count ? rows[selectedIndex].Song : session.Current;
 
     protected override void UpdateAfterChildren()
     {
         base.UpdateAfterChildren();
-        if (focusRequested && search?.IsAlive == true && body.Alpha > 0.01f)
+        if (focusRequested && search?.IsAlive == true)
             focusRequested = GetContainingFocusManager()?.ChangeFocus(search) != true;
+        if (restore is { } state && body.IsLoaded && (rows.Count == 0 || rows[^1].IsLoaded))
+        {
+            int index = (uint)state.Index < rows.Count && rows[state.Index].Song.Id == state.SongId
+                ? state.Index : rows.FindIndex(row => row.Song.Id == state.SongId);
+            if (index >= 0) select(index);
+            scroll.ScrollTo(Math.Clamp(state.Scroll, 0, scroll.ScrollableExtent), false);
+            restore = null;
+        }
     }
 
-    private static Container pageHeader(string section, string title)
+    protected override bool OnKeyDown(KeyDownEvent e)
     {
-        var label = Look.Text(section, 13, "#C7FA63", true);
-        label.Position = new Vector2(0, 3);
-        var heading = Look.Text(title, 38, bold: true);
-        heading.Position = new Vector2(0, 24);
-        return new Container { RelativeSizeAxes = Axes.X, Height = 86, Children = [label, heading] };
+        if (GetContainingInputManager()?.FocusedDrawable != null || e.ControlPressed || e.AltPressed || rows.Count == 0)
+            return base.OnKeyDown(e);
+        if (e.Key is Key.Up or Key.Down)
+        {
+            int step = e.Key == Key.Down ? 1 : -1;
+            int next = selectedIndex + step;
+            while ((uint)next < rows.Count && !rows[next].GroupVisible) next += step;
+            if ((uint)next >= rows.Count) return true;
+            keyboardSelected = true;
+            select(next);
+            scroll.ScrollIntoView(rows[next], extraScroll: 5);
+            return true;
+        }
+        if (e.Key is Key.Enter or Key.KeypadEnter && !e.Repeat)
+        {
+            if ((uint)selectedIndex < rows.Count && rows[selectedIndex].GroupVisible) rows[selectedIndex].Play();
+            return true;
+        }
+        return base.OnKeyDown(e);
+    }
+
+    private void toggleSelected()
+    {
+        bool pendingTrack = page == Page.Queue && (uint)selectedIndex < rows.Count;
+        if (!pendingTrack && selectedSong()?.Id == session.Current?.Id) session.TogglePlayback();
+        else if ((uint)selectedIndex < rows.Count) rows[selectedIndex].Play();
+    }
+
+    private void select(int index)
+    {
+        selectedIndex = index;
+        for (int i = 0; i < rows.Count; i++) rows[i].RefreshState(i == index, keyboardSelected);
+        hero?.ShowSong(selectedSong(), page == Page.Queue && selectedIndex >= 0);
     }
 
     private Drawable buildSearch()
     {
         search = new SearchInput
         {
-            RelativeSizeAxes = Axes.Both, FontSize = 20, PlaceholderText = "곡, 아티스트 또는 YouTube Music 곡·재생목록 링크",
-            Text = session.Query, ReleaseFocusOnCommit = false,
+            RelativeSizeAxes = Axes.Both,
+            Size = Vector2.One,
+            PlaceholderText = "곡, 아티스트 또는 YouTube Music 링크",
+            Text = shownQuery = session.Query,
+            ReleaseFocusOnCommit = true,
         };
         search.OnCommit += (_, _) => submitSearch();
-        var submit = new ContentButton("검색", FontAwesome.Solid.Search, submitSearch, primary: true)
-        {
-            Anchor = Anchor.CentreRight, Origin = Anchor.CentreRight, X = -7, Size = new Vector2(86, 38),
+        // BasicSearchTextBox draws its own magnifier. Make the same glyph a mouse-submit target.
+        var submit = new ClickableContainer {
+            Anchor = Anchor.CentreRight, Origin = Anchor.CentreRight,
+            Width = 35, RelativeSizeAxes = Axes.Y, Action = submitSearch
         };
         return new Container
         {
-            RelativeSizeAxes = Axes.X, Height = 58, Masking = true, CornerRadius = 5,
-            BorderColour = Look.C("#485451"), BorderThickness = 1,
-            Children =
-            [
-                new Box { RelativeSizeAxes = Axes.Both, Colour = Look.C("#1A201F") },
-                new Container { RelativeSizeAxes = Axes.Both, Padding = new MarginPadding { Left = 9, Right = 100 }, Child = search },
-                submit
-            ]
+            RelativeSizeAxes = Axes.Both,
+            Children = [search, submit]
         };
     }
 
@@ -151,6 +268,9 @@ public partial class ContentView : CompositeDrawable
             _ => session.Queue,
         };
         string state = page == Page.Search ? $"{session.Query}|{session.Searching}|{session.Message}" : string.Empty;
+        string? lastId = selectedSong()?.Id;
+        bool followingCurrent = selectedIndex < 0 || lastId == observedCurrent;
+        bool hadCurrent = observedCurrent != null;
         if (renderedState != state || !renderedSongs.SequenceEqual(songs))
         {
             renderedState = state;
@@ -158,68 +278,77 @@ public partial class ContentView : CompositeDrawable
             results.Clear();
             rows.Clear();
             webSearch = null;
-            if (page == Page.Search && !string.IsNullOrWhiteSpace(session.Query))
+            string group;
+            if (page == Page.Discover)
             {
-                string query = session.Query;
-                webSearch = new ContentButton("YouTube Music에서 열기", FontAwesome.Solid.ExternalLinkAlt,
-                    () => session.SearchOnWeb(query), false)
-                { Anchor = Anchor.CentreRight, Origin = Anchor.CentreRight, Size = new Vector2(190, 34) };
-            }
-            if (songs.Count > 0)
-            {
-                string title = page switch
-                {
-                    Page.Discover => "NIGHT DRIVE 수록곡",
-                    Page.Queue => "다음 재생",
-                    Page.Search => "검색 결과",
-                    _ => "트랙 리스트",
-                };
-                results.Add(sectionTitle(title, songs.Count, webSearch));
-                results.Add(new ContentColumns());
-                for (int i = 0; i < songs.Count; i++)
-                {
-                    int index = i;
-                    var song = songs[i];
-                    var listAtCreation = renderedSongs;
-                    var row = new ContentTrackRow(session, textures, song, i,
-                        () => { if (page == Page.Queue) session.PlayQueued(index); else session.PlayAt(index, listAtCreation); },
-                        () => { if (page == Page.Queue) session.RemoveQueued(index); else session.Enqueue(song); },
-                        page == Page.Queue, s => SaveToPlaylist?.Invoke(s));
-                    rows.Add(row);
-                    results.Add(row);
-                }
+                group = "Candy 오리지널";
+                results.Add(sectionTitle("YouTube Music 추천곡", ContentPicks.Songs.Count, null));
+                addRows(ContentPicks.Songs, "YouTube Music 추천곡");
+                var mix = new ContentButton("믹스 재생", FontAwesome.Solid.Play, () => session.PlayAt(0, session.Catalog), false)
+                { Size = new Vector2(112, 28), Anchor = Anchor.CentreRight, Origin = Anchor.CentreRight };
+                results.Add(sectionTitle("Candy 오리지널", renderedSongs.Count, mix));
             }
             else
             {
-                if (webSearch != null)
-                    results.Add(sectionTitle("검색 결과", 0, webSearch));
-                results.Add(emptyState());
+                if (page == Page.Search && !string.IsNullOrWhiteSpace(session.Query))
+                {
+                    string query = session.Query;
+                    webSearch = new ContentButton("YouTube Music에서 열기", FontAwesome.Solid.ExternalLinkAlt, () => session.SearchOnWeb(query), false)
+                    { Size = new Vector2(185, 28), Anchor = Anchor.CentreRight, Origin = Anchor.CentreRight };
+                }
+                group = page switch { Page.Queue => "다음 재생", Page.Search => "검색 결과", _ => "트랙 리스트" };
+                if (renderedSongs.Count > 0 || webSearch != null) results.Add(sectionTitle(group, renderedSongs.Count, webSearch));
+            }
+            if (renderedSongs.Count > 0) addRows(renderedSongs, group);
+            else results.Add(emptyState());
+            if ((uint)selectedIndex >= rows.Count || rows[selectedIndex].Song.Id != lastId)
+                selectedIndex = rows.FindIndex(row => row.Song.Id == lastId);
+        }
+        if (session.Current?.Id != observedCurrent)
+        {
+            observedCurrent = session.Current?.Id;
+            int current = rows.FindIndex(row => row.Song.Id == observedCurrent);
+            if (current >= 0 && followingCurrent && page != Page.Queue)
+            {
+                selectedIndex = current;
+                if (hadCurrent && rows[current].IsLoaded)
+                    scroll.ScrollIntoView(rows[current], extraScroll: 5);
             }
         }
-        foreach (var row in rows)
-            row.RefreshState();
-        hero?.RefreshState();
-        picks?.RefreshState();
+        if (selectedIndex < 0 && rows.Count > 0) selectedIndex = 0;
+        select(selectedIndex);
     }
 
-    private static Container sectionTitle(string title, int count, Drawable? trailing)
+    private void addRows(IReadOnlyList<Song> songs, string group)
     {
-        var heading = Look.Text(title, 25, bold: true);
-        var number = Look.Text($"{count}곡", 15, "#A8B1A9", true);
-        var baseline = new FillFlowContainer
+        for (int i = 0; i < songs.Count; i++)
         {
-            Anchor = Anchor.CentreLeft, Origin = Anchor.CentreLeft, AutoSizeAxes = Axes.Both,
-            Direction = FillDirection.Horizontal, Spacing = new Vector2(10, 0),
-            Children = [heading, number],
-        };
-        number.Margin = new MarginPadding { Top = 7 };
-        var line = new Container
-        {
-            RelativeSizeAxes = Axes.X, Height = 54, Child = baseline
-        };
-        if (trailing != null) line.Add(trailing);
-        return line;
+            int index = i, absolute = rows.Count;
+            Song song = songs[i];
+            var row = new ContentTrackRow(session, textures, song,
+                () => { keyboardSelected = false; select(absolute); },
+                () =>
+                {
+                    select(absolute);
+                    if (page == Page.Queue) session.PlayQueued(index);
+                    else session.PlayAt(index, songs);
+                },
+                () => { if (page == Page.Queue) session.RemoveQueued(index); else session.Enqueue(song); },
+                page == Page.Queue, s => SaveToPlaylist?.Invoke(s), scroll) { Group = group };
+            row.SetGroupVisibility(!collapsedGroups.Contains((page, group)));
+            rows.Add(row);
+            results.Add(row);
+        }
     }
+
+    private Drawable sectionTitle(string title, int count, Drawable? trailing) =>
+        new PanelGroup(title, count, !collapsedGroups.Contains((page, title)), expanded =>
+        {
+            if (expanded) collapsedGroups.Remove((page, title));
+            else collapsedGroups.Add((page, title));
+            foreach (var row in rows.Where(r => r.Group == title))
+                row.SetGroupVisibility(expanded);
+        }, trailing) { Margin = new MarginPadding { Vertical = 3 } };
 
     private Drawable emptyState()
     {
@@ -233,27 +362,38 @@ public partial class ContentView : CompositeDrawable
             _ => (FontAwesome.Solid.Search, "검색 결과가 없어요", string.IsNullOrWhiteSpace(session.Message) ? "다른 검색어나 YouTube Music 링크를 입력해 보세요." : session.Message),
         };
         var heading = Look.Text(title, 24, bold: true);
-        var detail = Look.Text(hint, 16, "#A3ABA8");
+        var detail = Look.Text(hint, 16, "#E7D6E3");
         heading.Anchor = heading.Origin = detail.Anchor = detail.Origin = Anchor.TopCentre;
         detail.AllowMultiline = true;
         detail.MaxWidth = 400;
-        var symbol = Look.Icon(icon, 25, "#C7FA63");
+        var symbol = Look.Icon(icon, 25, "#FF8ABB");
         symbol.Anchor = symbol.Origin = Anchor.Centre;
         var iconPanel = new Container
         {
-            Anchor = Anchor.TopCentre, Origin = Anchor.TopCentre, Size = new Vector2(54), Masking = true, CornerRadius = 27,
-            Children = [new Box { RelativeSizeAxes = Axes.Both, Colour = Look.C("#262E26") }, symbol]
+            Anchor = Anchor.TopCentre,
+            Origin = Anchor.TopCentre,
+            Size = new Vector2(54),
+            Masking = true,
+            CornerRadius = 27,
+            Children = [new Box { RelativeSizeAxes = Axes.Both, Colour = Look.C("#614559") }, symbol]
         };
         var flow = new FillFlowContainer
         {
-            AutoSizeAxes = Axes.Both, Anchor = Anchor.Centre, Origin = Anchor.Centre, Direction = FillDirection.Vertical,
-            Spacing = new Vector2(0, 10), Children = [iconPanel, heading, detail],
+            AutoSizeAxes = Axes.Both,
+            Anchor = Anchor.Centre,
+            Origin = Anchor.Centre,
+            Direction = FillDirection.Vertical,
+            Spacing = new Vector2(0, 10),
+            Children = [iconPanel, heading, detail],
         };
         if (page is Page.Saved or Page.History or Page.Queue)
         {
             flow.Add(new ContentButton("음악 둘러보기", FontAwesome.Solid.ArrowRight, () => navigate(Page.Discover), false)
             {
-                Anchor = Anchor.TopCentre, Origin = Anchor.TopCentre, Size = new Vector2(154, 38), Margin = new MarginPadding { Top = 8 }
+                Anchor = Anchor.TopCentre,
+                Origin = Anchor.TopCentre,
+                Size = new Vector2(154, 38),
+                Margin = new MarginPadding { Top = 8 }
             });
         }
         return new Container { RelativeSizeAxes = Axes.X, Height = 270, Child = flow };
@@ -265,38 +405,24 @@ public partial class ContentView : CompositeDrawable
         base.Dispose(isDisposing);
     }
 
-    private partial class ContentScroll : BasicScrollContainer
+    private partial class SearchInput : osu.Game.Graphics.UserInterface.BasicSearchTextBox
     {
-        protected override ScrollbarContainer CreateScrollbar(Direction direction) => new Trackbar(direction);
+        protected override bool AllowCommit => true;
 
-        private partial class Trackbar : BasicScrollbar
+        protected override bool OnKeyDown(KeyDownEvent e)
         {
-            public Trackbar(Direction direction) : base(direction)
+            if (ImeCompositionActive && e.Key is Key.Enter or Key.KeypadEnter)
             {
-                Colour = Look.C("#879085");
-                Child = new Container
-                {
-                    RelativeSizeAxes = Axes.Both, Padding = new MarginPadding { Horizontal = 2 },
-                    Child = new Box { RelativeSizeAxes = Axes.Both },
-                };
+                FinalizeImeComposition(true);
+                return true;
             }
-        }
-    }
-
-    private partial class SearchInput : BasicTextBox
-    {
-        public SearchInput()
-        {
-            BackgroundFocused = BackgroundUnfocused = BackgroundCommit = Look.C("#1A201F");
-        }
-
-        protected override Drawable GetDrawableCharacter(char c) => Look.Text(c.ToString(), FontSize);
-
-        protected override SpriteText CreatePlaceholder()
-        {
-            var txt = Look.Text(string.Empty, 20, "#939F99");
-            txt.Anchor = txt.Origin = Anchor.CentreLeft;
-            return txt;
+            if (e.Key == Key.Escape && HasFocus)
+            {
+                if (ImeCompositionActive) return true;
+                KillFocus();
+                return true;
+            }
+            return base.OnKeyDown(e);
         }
     }
 }

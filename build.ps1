@@ -26,6 +26,9 @@ try {
         $file = Join-Path $PSScriptRoot $name
         if (Test-Path $file) { Copy-Item $file $publish }
     }
+    $docs = New-Item -ItemType Directory -Path (Join-Path $publish "docs") -Force
+    Copy-Item (Join-Path $PSScriptRoot "docs/song-select.webp") $docs.FullName
+    Copy-Item (Join-Path $PSScriptRoot "docs/lazer-design.md") $docs.FullName
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::CreateFromDirectory($publish, $archive, [IO.Compression.CompressionLevel]::Optimal, $true)
     New-Item -ItemType Directory -Path $target -Force | Out-Null

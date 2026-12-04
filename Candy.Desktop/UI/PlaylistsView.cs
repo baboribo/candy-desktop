@@ -1,8 +1,12 @@
 using System.Text.Json;
 using Candy.Desktop.Logic;
+using osu.Game.Graphics.Containers;
+using osu.Game.Overlays.Music;
+using osu.Game.Graphics.UserInterface;
 using osu.Framework.Allocation;
 using osu.Framework.Graphics;
 using osu.Framework.Graphics.Containers;
+using osu.Framework.Graphics.Colour;
 using osu.Framework.Graphics.Shapes;
 using osu.Framework.Graphics.Sprites;
 using osu.Framework.Graphics.Textures;
@@ -19,15 +23,19 @@ public partial class PlaylistsView : CompositeDrawable
     private readonly FillFlowContainer body = new()
     {
         RelativeSizeAxes = Axes.X, AutoSizeAxes = Axes.Y, Direction = FillDirection.Vertical,
-        Padding = new MarginPadding { Left = 30, Right = 30, Top = 17, Bottom = 30 }, Spacing = new Vector2(0, 8)
+        Padding = new MarginPadding { Left = 30, Right = 30, Top = 18, Bottom = 30 }, Spacing = new Vector2(0, 6)
     };
-    private readonly BasicScrollContainer scroll;
-    private readonly List<(Song Song, SpriteText Title)> songRows = [];
+    private readonly OsuScrollContainer scroll;
+    private readonly List<(Song Song, ListRow Row)> songRows = [];
     private TextureStore textures = null!;
     private SpriteText status = null!;
     private NameBox? editor;
     private string feedback = "";
     private Guid? selected;
+    private PlaylistOverlay? trackList;
+    private IReadOnlyList<Song> trackListSongs = [];
+    private string? highlightedSong;
+    private bool editingTracks;
     private Song? pending;
     private bool renaming, deleting, ready;
 
@@ -37,10 +45,14 @@ public partial class PlaylistsView : CompositeDrawable
         library = playlists;
         RelativeSizeAxes = Axes.Both;
         Masking = true;
-        InternalChild = scroll = new BasicScrollContainer
-        {
-            RelativeSizeAxes = Axes.Both, ScrollbarOverlapsContent = true, Child = body
-        };
+        InternalChildren =
+        [
+            new Box { RelativeSizeAxes = Axes.Both, Colour = Look.C("#201923").Opacity(.87f) },
+            scroll = new OsuScrollContainer
+            {
+                RelativeSizeAxes = Axes.Both, ScrollbarOverlapsContent = true, Child = body
+            }
+        ];
     }
 
     [BackgroundDependencyLoader]
@@ -53,8 +65,7 @@ public partial class PlaylistsView : CompositeDrawable
         session.Changed += UpdatePlaying;
         library.Refresh();
         feedback = library.LoadError ?? "";
-        Render();
-        body.FadeInFromZero(200, Easing.OutQuint);
+        Render(true);
     }
 
     public void ChooseDestination(Song song)
@@ -69,15 +80,24 @@ public partial class PlaylistsView : CompositeDrawable
     private void Render(bool top = false)
     {
         editor = null;
+        trackList = null;
+        trackListSongs = [];
         body.Clear();
         songRows.Clear();
         var list = library.Lists.FirstOrDefault(p => p.Id == selected);
         if (list == null) selected = null;
+        int revealIndex = 0;
+        void AddRow(ListRow row)
+        {
+            body.Add(row);
+            if (top) row.FadeTo(.02f).Delay(Math.Min(revealIndex++, 7) * 22).FadeIn(230, Easing.OutQuint);
+        }
 
         if (list == null)
         {
-            body.Add(Heading(pending == null ? "내 플레이리스트" : "플레이리스트에 담기"));
-            body.Add(Line(pending == null ? $"이 기기에 저장됨   ·   {library.Lists.Count}개" : $"{pending.Title}  ·  {pending.Artist}", 17, Look.Muted));
+            body.Add(Header(pending == null ? "내 플레이리스트" : "플레이리스트에 담기",
+                pending == null ? $"이 기기에 저장됨  ·  {library.Lists.Count}개" : $"{pending.Title}  ·  {pending.Artist}",
+                pending ?? library.Lists.SelectMany(p => p.Songs).FirstOrDefault()));
             body.Add(NameEditor("", "새 플레이리스트 이름", pending == null ? "만들기" : "만들고 담기", create));
         }
         else
@@ -85,8 +105,7 @@ public partial class PlaylistsView : CompositeDrawable
             var back = new ContentButton("모든 플레이리스트", FontAwesome.Solid.ArrowLeft, () => { selected = null; ResetDetail(); }, false)
                 { Size = new Vector2(179, 32) };
             body.Add(back);
-            body.Add(Heading(list.Name));
-            body.Add(Line($"{list.Songs.Count}곡   ·   이 기기에 저장됨", 16, Look.Muted));
+            body.Add(Header(list.Name, $"{list.Songs.Count}곡  ·  이 기기에 저장됨", list.Songs.FirstOrDefault()));
             if (renaming) body.Add(NameEditor(list.Name, "플레이리스트 이름", "저장", rename));
             else if (deleting)
             {
@@ -113,12 +132,15 @@ public partial class PlaylistsView : CompositeDrawable
                 controls.Add(Button("현재 곡 담기", FontAwesome.Solid.Plus, () => addSongs(session.Current == null ? [] : [session.Current]), 139));
                 controls.Add(Button("대기열 담기", FontAwesome.Solid.LayerGroup, () =>
                     addSongs(session.Current == null ? session.Queue : session.Queue.Prepend(session.Current)), 134));
+                if (list.Songs.Count > 0)
+                    controls.Add(Button(editingTracks ? "편집 완료" : "곡 편집", editingTracks ? FontAwesome.Solid.Check : FontAwesome.Solid.ListOl,
+                        () => { editingTracks = !editingTracks; Render(); }, 115));
                 controls.Add(new IconControl(FontAwesome.Solid.Pen, "이름 변경", () => { renaming = true; feedback = ""; Render(true); focusEditor(); }, 38));
                 controls.Add(new IconControl(FontAwesome.Regular.TrashAlt, "플레이리스트 삭제", () => { deleting = true; feedback = ""; Render(true); }, 38));
                 body.Add(controls);
             }
         }
-        status = Line(feedback, 16, Look.Lime);
+        status = Line(feedback, 16, Look.Pink);
         status.AllowMultiline = true;
         status.Truncate = false;
         status.Alpha = string.IsNullOrEmpty(feedback) ? 0 : 1;
@@ -130,35 +152,60 @@ public partial class PlaylistsView : CompositeDrawable
             {
                 var row = new ListRow(() => selectList(item));
                 if (item.Songs.Count > 0) row.Add(new ContentCover(textures, item.Songs[0]) { Size = new Vector2(44), Position = new Vector2(10, 7) });
-                else row.Add(iconAt(FontAwesome.Solid.ListUl, 22, 21, 18, Look.Lime));
-                row.Add(rowText(item.Name, $"{item.Songs.Count}곡", 66, 53));
+                else row.Add(iconAt(FontAwesome.Solid.ListUl, 22, 21, 18, Look.Pink));
+                row.SetMetadata(item.Name, $"{item.Songs.Count}곡", 67, 55);
                 row.Add(new IconControl(pending == null ? FontAwesome.Solid.ChevronRight : FontAwesome.Solid.Plus,
                     pending == null ? "플레이리스트 열기" : "이 목록에 담기", () => selectList(item), 32, 14)
                     { Anchor = Anchor.CentreRight, Origin = Anchor.CentreRight, X = -9 });
-                body.Add(row);
+                AddRow(row);
             }
             if (library.Lists.Count == 0 && pending != null) body.Add(Line("새 목록을 만들면 선택한 곡을 함께 담습니다.", 17, Look.Muted));
         }
         else
         {
             if (list.Songs.Count == 0) body.Add(Line("현재 곡이나 재생 대기열을 담아 보세요.", 17, Look.Muted));
-            for (int i = 0; i < list.Songs.Count; i++)
+            if (list.Songs.Count > 0 && !editingTracks)
+            {
+                var section = new SectionHeader("수록곡");
+                var knownDuration = TimeSpan.FromSeconds(list.Songs.Sum(song => Math.Max(0, song.Seconds)));
+                section.DetailsText.Value = knownDuration.TotalSeconds > 0
+                    ? $"{list.Songs.Count}곡 · {(int)knownDuration.TotalMinutes}:{knownDuration.Seconds:00}"
+                    : $"{list.Songs.Count}곡";
+                body.Add(section);
+                trackListSongs = list.Songs;
+                trackList = new PlaylistOverlay { RelativeSizeAxes = Axes.Both };
+                body.Add(new Container
+                {
+                    RelativeSizeAxes = Axes.X, Height = Math.Clamp(list.Songs.Count * 20 + 20, 40, PlaylistOverlay.PLAYLIST_HEIGHT),
+                    Child = trackList
+                });
+                trackList.Show();
+                refreshListeningList();
+            }
+
+            for (int i = 0; editingTracks && i < list.Songs.Count; i++)
             {
                 var song = list.Songs[i];
                 var row = new ListRow(() => session.Play(song, list.Songs));
                 row.Add(new ContentCover(textures, song) { Size = new Vector2(44), Position = new Vector2(8, 7) });
-                row.Add(rowText(song.Title, song.Artist, 67, 115, song));
+                row.SetMetadata(song.Title, song.Artist, 67, 118);
+                songRows.Add((song, row));
                 if (i > 0) row.Add(new ContentRowAction(FontAwesome.Solid.ChevronUp, "한 칸 위로", () => moveSong(list.Id, song.Id, -1), -74));
                 if (i + 1 < list.Songs.Count) row.Add(new ContentRowAction(FontAwesome.Solid.ChevronDown, "한 칸 아래로", () => moveSong(list.Id, song.Id, 1), -39));
                 row.Add(new ContentRowAction(FontAwesome.Solid.Times, "플레이리스트에서 제거", () => attempt(() =>
                 {
                     library.Remove(list.Id, song.Id); feedback = $"‘{song.Title}’ 곡을 목록에서 제거했습니다."; Render();
                 }), -3));
-                body.Add(row);
+                AddRow(row);
             }
             UpdatePlaying();
         }
-        if (top) scroll.ScrollTo(0, false);
+        if (top)
+        {
+            scroll.ScrollTo(0, false);
+            body.FadeInFromZero(200, Easing.OutQuint);
+            body.MoveToX(14).MoveToX(0, 300, Easing.OutQuint);
+        }
     }
 
     private void moveSong(Guid id, string songId, int offset) => attempt(() =>
@@ -166,7 +213,39 @@ public partial class PlaylistsView : CompositeDrawable
         library.Move(id, songId, offset); feedback = ""; Render();
     });
 
-    private static SpriteText Heading(string title) => Line(title, 38, Look.Light, true);
+    private Container Header(string name, string metadata, Song? art)
+    {
+        var headline = Line(name, 36, Look.Light, true);
+        headline.Y = 14;
+        var info = Line(metadata, 16, Look.Muted);
+        info.Y = 60;
+        var badge = new Container
+        {
+            Size = new Vector2(76, 71), X = 14, Anchor = Anchor.CentreLeft, Origin = Anchor.CentreLeft,
+            Masking = true, CornerRadius = 4, Shear = new Vector2(.2f, 0), Child = Look.Fill("#644058")
+        };
+        if (art != null)
+            badge.Add(new ContentCover(textures, art) { RelativeSizeAxes = Axes.Both, Shear = new Vector2(-.2f, 0) });
+        else
+        {
+            var mark = Look.Icon(FontAwesome.Solid.LayerGroup, 30, "#FFB2D4");
+            mark.Anchor = mark.Origin = Anchor.Centre;
+            mark.Shear = new Vector2(-.2f, 0);
+            badge.Add(mark);
+        }
+        var header = new Container
+        {
+            RelativeSizeAxes = Axes.X, Height = 93, Masking = true, CornerRadius = 5,
+            Children =
+            [
+                new Box { RelativeSizeAxes = Axes.Both, Colour = ColourInfo.GradientHorizontal(Look.C("#543347"), Look.C("#2B222D")) },
+                new Box { RelativeSizeAxes = Axes.Y, Width = 4, Colour = Look.C(Look.Pink) },
+                badge,
+                new Container { RelativeSizeAxes = Axes.Both, Padding = new MarginPadding { Left = 114, Right = 18 }, Children = [headline, info] }
+            ]
+        };
+        return header;
+    }
 
     private static SpriteText Line(string value, float size, string color, bool bold = false)
     {
@@ -192,20 +271,6 @@ public partial class PlaylistsView : CompositeDrawable
         return result;
     }
 
-    private Container rowText(string name, string meta, float left, float right, Song? song = null)
-    {
-        var title = Line(name, 19, Look.Light, true);
-        var subtitle = Line(meta, 15, Look.Muted);
-        title.Y = 7;
-        subtitle.Y = 32;
-        if (song != null) songRows.Add((song, title));
-        return new Container
-        {
-            RelativeSizeAxes = Axes.Both, Padding = new MarginPadding { Left = left, Right = right },
-            Children = [title, subtitle]
-        };
-    }
-
     private Container NameEditor(string value, string placeholder, string label, Action submit)
     {
         editor = new NameBox
@@ -222,7 +287,7 @@ public partial class PlaylistsView : CompositeDrawable
             Child = new Container
             {
                 RelativeSizeAxes = Axes.Both, Masking = true, CornerRadius = 4,
-                BorderThickness = 1, BorderColour = Look.C("#49544B"), Child = editor
+                BorderThickness = 1, BorderColour = Look.C("#73556D"), Child = editor
             }
         });
         var save = Button(label, renaming ? FontAwesome.Solid.Check : FontAwesome.Solid.Plus, submit, renaming ? 91 : 130, true);
@@ -280,7 +345,7 @@ public partial class PlaylistsView : CompositeDrawable
 
     private void ResetDetail()
     {
-        renaming = deleting = false;
+        renaming = deleting = editingTracks = false;
         feedback = "";
         Render(true);
     }
@@ -304,10 +369,18 @@ public partial class PlaylistsView : CompositeDrawable
 
     private void focusEditor() => Scheduler.Add(() => { if (editor != null) GetContainingFocusManager()?.ChangeFocus(editor); });
 
+    private void refreshListeningList()
+    {
+        highlightedSong = session.Current?.Id;
+        var songs = trackListSongs;
+        trackList?.SetEntries(songs.Select(song => new PlaylistEntry(song, () => session.Play(song, songs), song.Id == highlightedSong)));
+    }
+
     private void UpdatePlaying()
     {
-        foreach (var (song, title) in songRows)
-            title.Colour = Look.C(session.Current?.Id == song.Id ? Look.Lime : Look.Light);
+        if (highlightedSong != session.Current?.Id) refreshListeningList();
+        foreach (var (song, row) in songRows)
+            row.SetSelected(session.Current?.Id == song.Id);
     }
 
     protected override void Dispose(bool isDisposing)
@@ -318,22 +391,64 @@ public partial class PlaylistsView : CompositeDrawable
 
     private partial class ListRow : ClickableContainer
     {
-        private readonly Box highlight;
+        private readonly Box highlight, activeRail, playGlow;
+        private ClippedMarquee title = null!;
+        private bool? selected;
+
         public ListRow(Action action)
         {
             Action = action;
             RelativeSizeAxes = Axes.X;
             Height = 59;
-            Add(highlight = Look.Fill("#252B26"));
-            highlight.Alpha = .35f;
+            Masking = true;
+            CornerRadius = 4;
+            Add(Look.Fill("#352A35"));
+            Add(playGlow = new Box { RelativeSizeAxes = Axes.Both, Colour = ColourInfo.GradientHorizontal(Look.C("#78435E"), Look.C("#3D2D3C")), Alpha = 0 });
+            Add(highlight = Look.Fill("#E7ACD0"));
+            highlight.Alpha = 0;
+            Add(activeRail = new Box { RelativeSizeAxes = Axes.Y, Width = 3, Colour = Look.C("#FFD982"), Alpha = 0 });
         }
-        protected override bool OnHover(HoverEvent e) { highlight.FadeTo(1, 150, Easing.OutQuint); return true; }
-        protected override void OnHoverLost(HoverLostEvent e) { highlight.FadeTo(.35f, 230); base.OnHoverLost(e); }
+
+        public void SetMetadata(string name, string meta, float left, float right)
+        {
+            title = new ClippedMarquee
+            {
+                Y = 6, AllowScrolling = false, InitialMoveDelay = 300,
+                CreateContent = () => Look.Text(name, 20, "#FFFFFF", true)
+            };
+            var subtitle = Line(meta, 15, Look.Muted);
+            subtitle.Y = 32;
+            Add(new Container { RelativeSizeAxes = Axes.Both, Padding = new MarginPadding { Left = left, Right = right }, Children = [title, subtitle] });
+        }
+
+        public void SetSelected(bool active)
+        {
+            if (selected == active) return;
+            selected = active;
+            playGlow.FadeTo(active ? .72f : 0, 160, Easing.OutQuint);
+            activeRail.FadeTo(active ? 1 : 0, 160, Easing.OutQuint);
+            title.FadeColour(Look.C(active ? "#FFE2A5" : Look.Light), 100);
+        }
+
+        protected override bool OnHover(HoverEvent e)
+        {
+            title.AllowScrolling = true;
+            highlight.FadeTo(.12f, 120, Easing.OutQuint);
+            return true;
+        }
+
+        protected override void OnHoverLost(HoverLostEvent e)
+        {
+            highlight.FadeOut(260, Easing.OutQuint);
+            title.AllowScrolling = false;
+            base.OnHoverLost(e);
+        }
+
     }
 
     private partial class NameBox : BasicTextBox
     {
-        public NameBox() => BackgroundFocused = BackgroundUnfocused = BackgroundCommit = Look.C("#1B211F");
+        public NameBox() => BackgroundFocused = BackgroundUnfocused = BackgroundCommit = Look.C("#352A35");
         protected override Drawable GetDrawableCharacter(char c) => Look.Text(c.ToString(), FontSize);
         protected override SpriteText CreatePlaceholder()
         {

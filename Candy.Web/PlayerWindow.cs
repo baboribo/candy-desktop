@@ -14,24 +14,27 @@ namespace Candy.Web;
 
 internal sealed class PlayerWindow : Form
 {
-    private readonly WebView2 view = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(19, 17, 22) };
+    private readonly WebView2 view = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = PlayerToolbarRenderer.Background };
     private readonly ToolStrip toolbar = new()
     {
-        Dock = DockStyle.Top, GripStyle = ToolStripGripStyle.Hidden, Padding = new Padding(8, 6, 8, 6),
+        Dock = DockStyle.Top, GripStyle = ToolStripGripStyle.Hidden, Padding = new Padding(8, 5, 8, 5),
         Renderer = new PlayerToolbarRenderer(), ForeColor = PlayerToolbarRenderer.Ink,
         BackColor = PlayerToolbarRenderer.Background,
     };
-    private readonly ToolStripLabel sourceLabel = new("YouTube Music") { ForeColor = PlayerToolbarRenderer.Accent, Margin = new Padding(8, 0, 12, 0) };
+    private readonly ToolStripLabel sourceLabel = new("YouTube Music")
+    {
+        ForeColor = PlayerToolbarRenderer.Ink, Margin = new Padding(2, 0, 8, 0), Padding = new Padding(10, 4, 2, 4),
+    };
     private readonly ToolStripButton external = new("기본 브라우저에서 열기 ↗")
     {
-        Alignment = ToolStripItemAlignment.Right, ForeColor = PlayerToolbarRenderer.Accent, Enabled = false,
+        Alignment = ToolStripItemAlignment.Right, ForeColor = PlayerToolbarRenderer.AccentText, Enabled = false,
         ToolTipText = "Candy 재생을 멈추고 현재 곡이나 페이지를 기본 브라우저에서 엽니다.",
     };
     private readonly Label status = new()
     {
         Dock = DockStyle.Bottom, Height = 32, Padding = new Padding(12, 0, 12, 0),
         TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true, Visible = false,
-        BackColor = PlayerToolbarRenderer.Background, ForeColor = PlayerToolbarRenderer.Ink,
+        BackColor = PlayerToolbarRenderer.Surface, ForeColor = PlayerToolbarRenderer.Ink,
     };
     private readonly Panel browserHandoff = new() { Dock = DockStyle.Fill, BackColor = PlayerToolbarRenderer.Background, Visible = false };
     private string publicAddress = MusicAddress.Home;
@@ -70,6 +73,8 @@ internal sealed class PlayerWindow : Form
 
     public PlayerWindow(string pipeName)
     {
+        AutoScaleMode = AutoScaleMode.Dpi;
+        AutoScaleDimensions = new SizeF(96, 96);
         if (File.Exists(fontPath))
         {
             // WinForms measures text with GDI and also creates GDI+ font objects.
@@ -83,12 +88,14 @@ internal sealed class PlayerWindow : Form
         }
         Text = "Candy · YouTube Music";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-        Size = new Size(970, 720);
-        MinimumSize = new Size(520, 400);
+        MinimumSize = LogicalToDeviceUnits(new Size(520, 400));
+        var ideal = LogicalToDeviceUnits(new Size(970, 720));
+        var workArea = Screen.FromPoint(Cursor.Position).WorkingArea;
+        Size = new Size(Math.Min(ideal.Width, workArea.Width), Math.Min(ideal.Height, workArea.Height));
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = view.DefaultBackgroundColor;
         toolbar.Items.AddRange([sourceLabel, back, reload, external]);
-        foreach (ToolStripButton button in new[] { back, reload, external }) button.Padding = new Padding(6, 3, 6, 3);
+        foreach (ToolStripButton button in new[] { back, reload, external }) button.Padding = new Padding(7, 4, 7, 4);
         external.Click += async (_, _) => await OpenExternalAsync();
         back.Click += (_, _) => { if (view.CanGoBack) view.GoBack(); };
         reload.Click += (_, _) => { if (view.CoreWebView2 is not null) view.Reload(); };
@@ -99,6 +106,7 @@ internal sealed class PlayerWindow : Form
         Controls.Add(centre);
         Controls.Add(status);
         Controls.Add(toolbar);
+        ClientSizeChanged += (_, _) => { if (status.Visible) MeasureStatus(); };
         pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         Shown += async (_, _) => await RunAsync();
         clock.Tick += async (_, _) => await PollAsync();
@@ -232,6 +240,13 @@ internal sealed class PlayerWindow : Form
             UseVisualStyleBackColor = false, Anchor = AnchorStyles.None,
         };
         restore.FlatAppearance.BorderSize = 0;
+        if (SystemInformation.HighContrast)
+            restore.ForeColor = SystemColors.HighlightText;
+        else
+        {
+            restore.FlatAppearance.MouseOverBackColor = PlayerToolbarRenderer.AccentText;
+            restore.FlatAppearance.MouseDownBackColor = Color.FromArgb(232, 86, 148);
+        }
         restore.Click += (_, _) => RestoreEmbedded();
         group.Controls.Add(label);
         group.Controls.Add(restore);
@@ -462,8 +477,18 @@ internal sealed class PlayerWindow : Form
         if (message == lastError) return;
         lastError = message;
         status.Text = message;
+        MeasureStatus();
         status.Visible = true;
         outgoing.Writer.TryWrite(new("notice", Message: message));
+    }
+
+    private void MeasureStatus()
+    {
+        int available = Math.Max(1, ClientSize.Width - status.Padding.Horizontal);
+        const TextFormatFlags format = TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix;
+        int height = TextRenderer.MeasureText(status.Text, status.Font, new Size(available, int.MaxValue), format).Height;
+        int padding = LogicalToDeviceUnits(10);
+        status.Height = Math.Min(height, status.Font.Height * 3) + padding;
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
@@ -478,7 +503,11 @@ internal sealed class PlayerWindow : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) clock.Dispose();
+        if (disposing)
+        {
+            clock.Dispose();
+            if (toolbar.Renderer is PlayerToolbarRenderer renderer) renderer.Dispose();
+        }
         base.Dispose(disposing);
         if (disposing)
         {

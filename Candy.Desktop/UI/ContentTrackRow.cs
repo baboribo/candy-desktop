@@ -1,7 +1,14 @@
 using System.Runtime.CompilerServices;
 using Candy.Desktop.Logic;
+using osu.Framework.Allocation;
+using osu.Game.Graphics;
+using osu.Game.Graphics.Sprites;
+using osu.Game.Graphics.Carousel;
+using osu.Game.Graphics.Containers;
+using osu.Game.Screens.Select;
 using osu.Framework.Graphics;
 using osu.Framework.Graphics.Containers;
+using osu.Framework.Graphics.Colour;
 using osu.Framework.Graphics.Cursor;
 using osu.Framework.Graphics.Shapes;
 using osu.Framework.Graphics.Sprites;
@@ -13,145 +20,172 @@ using osuTK;
 
 namespace Candy.Desktop.UI;
 
-internal partial class ContentColumns : CompositeDrawable
+// Candy music adapter for ppy/osu's PanelBeatmapSet. The checked-in base implements
+// the visible chevron, rounded panel, inset content, selection, hover and activation.
+internal partial class ContentTrackRow : PanelBeatmapSet, IHasTooltip
 {
-    private readonly SpriteText genre;
-
-    public ContentColumns()
-    {
-        RelativeSizeAxes = Axes.X;
-        Height = 24;
-        var index = Look.Text("#", 13, "#88928C", true);
-        index.Position = new Vector2(8, 1);
-        var title = Look.Text("트랙", 14, "#A4ACA7");
-        title.Position = new Vector2(44, 0);
-        genre = Look.Text("장르", 14, "#A4ACA7");
-        genre.RelativePositionAxes = Axes.X;
-        genre.X = .58f;
-        var clock = Look.Icon(FontAwesome.Regular.Clock, 13, "#A4ACA7");
-        clock.Anchor = clock.Origin = Anchor.TopRight;
-        clock.Position = new Vector2(-107, 3);
-        InternalChildren = [index, title, genre, clock, new Box { Anchor = Anchor.BottomLeft, Origin = Anchor.BottomLeft, RelativeSizeAxes = Axes.X, Height = 1, Colour = Look.C("#2A312D") }];
-    }
-
-    protected override void Update()
-    {
-        base.Update();
-        genre.Alpha = DrawWidth >= 585 ? 1 : 0;
-    }
-}
-
-internal partial class ContentTrackRow : ClickableContainer, IHasTooltip, IHasContextMenu
-{
-    private readonly Song song;
     private readonly MusicSession session;
-    private readonly ContentRowAction favourite;
-    private readonly Box selectedBackground, hover;
-    private readonly SpriteText title, genre, artist, indexNumber;
-    private readonly SpriteIcon indicator;
-    private readonly Container info;
-    private bool? selected, saved;
-    private readonly bool queuePage;
+    private readonly TextureStore textures;
+    private readonly Action choose;
     private readonly Action<Song> saveToPlaylist;
+    private readonly OsuScrollContainer viewport;
+    private readonly Action queue;
+    private readonly bool queuePage;
+    private SpriteText title = null!, artist = null!;
+    private Container actions = null!;
+    private ContentRowAction favourite = null!;
+    private int lastBeat = -1;
+    public string Group { get; init; } = string.Empty;
+    public bool GroupVisible { get; private set; } = true;
+    public void SetGroupVisibility(bool visible)
+    {
+        GroupVisible = visible;
+        if (visible) this.Show();
+        else this.Hide();
+    }
 
-    public LocalisableString TooltipText => $"{song.Title} · {song.Artist}  |  우클릭으로 더 보기";
-    public MenuItem[] ContextMenuItems => TrackMenu.Items(session, song, saveToPlaylist);
+    protected override void PrepareForUse()
+    {
+        base.PrepareForUse();
+        if (!GroupVisible) this.Hide();
+    }
 
-    public ContentTrackRow(MusicSession session, TextureStore textures, Song song, int index,
-                           Action play, Action queue, bool queuePage, Action<Song> saveToPlaylist)
+    public Song Song { get; }
+    public Action Play { get; }
+    public LocalisableString TooltipText => Selected.Value ? "다시 클릭하면 재생 · 우클릭으로 더 보기" : "클릭해 선택 · ▶ 바로 재생 · 우클릭으로 더 보기";
+    public override MenuItem[] ContextMenuItems => TrackMenu.Items(session, Song, saveToPlaylist);
+
+    public ContentTrackRow(MusicSession session, TextureStore textures, Song song, Action choose, Action play,
+        Action queue, bool queuePage, Action<Song> saveToPlaylist, OsuScrollContainer viewport)
     {
         this.session = session;
-        this.song = song;
+        this.textures = textures;
+        this.choose = choose;
+        this.queue = queue;
         this.queuePage = queuePage;
         this.saveToPlaylist = saveToPlaylist;
-        Action = play;
-        RelativeSizeAxes = Axes.X;
-        Height = 54;
-
-        indexNumber = Look.Text($"{index + 1:00}", 14, "#86918A", true);
-        indexNumber.Anchor = indexNumber.Origin = Anchor.CentreLeft;
-        indexNumber.X = 8;
-        indicator = Look.Icon(FontAwesome.Solid.Play, 11, "#C7FA63");
-        indicator.Anchor = indicator.Origin = Anchor.CentreLeft;
-        indicator.X = 10;
-        title = Look.Text(song.Title, 19, bold: true);
-        artist = Look.Text(song.Artist, 14, "#A6AEA9");
-        title.Y = 7;
-        artist.Y = 29;
-        title.Truncate = artist.Truncate = true;
-        genre = Look.Text(song.Genre, 15, "#A6AEA9");
-        genre.Anchor = genre.Origin = Anchor.CentreLeft;
-        genre.RelativePositionAxes = Axes.X;
-        genre.X = .58f;
-        var time = Look.Text(song.Seconds > 0 ? $"{(int)song.Seconds / 60}:{(int)song.Seconds % 60:00}" : "—", 15, "#C8CFC9");
-        time.Anchor = time.Origin = Anchor.CentreRight;
-        time.X = -104;
-        favourite = new ContentRowAction(FontAwesome.Regular.Heart, "좋아요", () => session.ToggleSaved(song), -36);
-        AddRange(
-        [
-            selectedBackground = new Box { RelativeSizeAxes = Axes.Both, Colour = Look.C("#20291E"), Alpha = 0 },
-            hover = new Box { RelativeSizeAxes = Axes.Both, Colour = Look.C("#C7FA63"), Alpha = 0 },
-            indexNumber, indicator,
-            new ContentCover(textures, song)
-            {
-                Size = new Vector2(42), X = 42, Anchor = Anchor.CentreLeft, Origin = Anchor.CentreLeft,
-            },
-            info = new Container { RelativeSizeAxes = Axes.Y, X = 96, Children = [title, artist] },
-            genre, time, favourite,
-            new ContentRowAction(queuePage ? FontAwesome.Solid.Times : FontAwesome.Solid.Plus,
-                                 queuePage ? "대기열에서 제거" : "대기열에 추가", queue, 0),
-            new Box { Anchor = Anchor.BottomLeft, Origin = Anchor.BottomLeft, RelativeSizeAxes = Axes.X, Height = 1, Colour = Look.C("#272D29") }
-        ]);
+        this.viewport = viewport;
+        Song = song;
+        Item = new CarouselItem(song) { DrawHeight = HEIGHT, CarouselInputLenienceAbove = 1.5f, CarouselInputLenienceBelow = 1.5f };
+        // The carousel model in Candy contains standalone songs. Expanding one shows its detail wedge.
+        Selected.BindValueChanged(s => Expanded.Value = s.NewValue);
+        Margin = new MarginPadding { Vertical = 1.5f };
+        Play = () => { Activated(); play(); };
     }
 
-    public void RefreshState()
+    protected override void ActivateItem()
     {
-        bool isSelected = !queuePage && session.Current?.Id == song.Id;
-        if (selected != isSelected)
+        if (Selected.Value) Play();
+        else choose();
+    }
+
+    protected override Drawable CreateBackgroundArt() =>
+        new ContentCover(textures, Song, backdrop: true) { RelativeSizeAxes = Axes.Both };
+
+    protected override SpriteText CreateTitle() => title = new TruncatingSpriteText
+    {
+        Text = Song.Title,
+        Font = OsuFont.Style.Heading1.With(typeface: Typeface.TorusAlternate),
+        ShowTooltip = false,
+    };
+    protected override SpriteText CreateArtist() => artist = new TruncatingSpriteText
+    {
+        Text = Song.Artist,
+        Font = OsuFont.Style.Body.With(weight: FontWeight.SemiBold),
+        ShowTooltip = false,
+    };
+
+    private static SpriteText label(string text, float size, bool bold)
+    {
+        return new TruncatingSpriteText
         {
-            selected = isSelected;
-            selectedBackground.FadeTo(isSelected ? .65f : 0, 220, Easing.OutQuint);
-            title.FadeColour(Look.C(isSelected ? "#CDF883" : "#F2F3EF"), 180, Easing.OutQuint);
-            indicator.Alpha = isSelected ? 1 : 0;
-            indexNumber.Alpha = isSelected ? 0 : 1;
-        }
-        indicator.Icon = session.IsPlaying ? FontAwesome.Solid.VolumeUp : FontAwesome.Solid.Play;
-        bool isSaved = session.IsSaved(song);
-        if (saved != isSaved)
+            Text = text,
+            Font = OsuFont.GetFont(size: size, weight: bold ? FontWeight.Bold : FontWeight.Regular),
+            ShowTooltip = false
+        };
+    }
+
+    protected override Drawable CreateMetadata()
+    {
+        // The source/status pill occupies the same slot as BeatmapSetOnlineStatusPill.
+        var pill = new SourcePill
         {
-            saved = isSaved;
-            favourite.SetIcon(isSaved ? FontAwesome.Solid.Heart : FontAwesome.Regular.Heart,
-                isSaved ? "#C7FA63" : "#A8B0AB", isSaved ? "좋아요 취소" : "좋아요");
-        }
+            TextSize = OsuFont.Style.Caption2.Size,
+            TextPadding = new MarginPadding { Horizontal = 4, Bottom = 1 },
+            Margin = new MarginPadding { Right = 5 }
+        };
+        pill.SetSource(Song.IsOnline);
+        var genre = label(Song.Genre == "YouTube Music" ? string.Empty : Song.Genre, 13, false);
+        genre.Alpha = .9f;
+        return new FillFlowContainer
+        {
+            Direction = FillDirection.Horizontal,
+            AutoSizeAxes = Axes.Both,
+            Margin = new MarginPadding { Top = 2 },
+            Children = [pill, genre]
+        };
+    }
+
+    [BackgroundDependencyLoader]
+    private void load()
+    {
+        var time = label(Song.Seconds > 0 ? $"{(int)Song.Seconds / 60}:{(int)Song.Seconds % 60:00}" : "—", 14, true);
+        time.Anchor = time.Origin = Anchor.CentreLeft;
+        time.X = 4;
+        favourite = new ContentRowAction(FontAwesome.Regular.Heart, "좋아요", () => session.ToggleSaved(Song), -38);
+        actions = new Container
+        {
+            Anchor = Anchor.CentreRight,
+            Origin = Anchor.CentreRight,
+            Size = new Vector2(143, 34),
+            Masking = true,
+            CornerRadius = 17,
+            Children =
+            [
+                Look.Fill("#10151AB3"),
+                time,
+                new ContentRowAction(FontAwesome.Solid.Play, "바로 재생", Play, -72),
+                favourite,
+                new ContentRowAction(queuePage ? FontAwesome.Solid.Times : FontAwesome.Solid.Plus,
+                    queuePage ? "대기열에서 제거" : "대기열에 추가", queue, -3)
+            ]
+        };
+        TopLevelContent.Add(actions);
+        refreshFavourite();
+    }
+
+    public void RefreshState(bool isSelected, bool keyboardSelected)
+    {
+        Selected.Value = isSelected;
+        KeyboardSelected.Value = isSelected && keyboardSelected;
+        if (favourite != null) refreshFavourite();
+    }
+
+    private void refreshFavourite()
+    {
+        bool saved = session.IsSaved(Song);
+        favourite.SetIcon(saved ? FontAwesome.Solid.Heart : FontAwesome.Regular.Heart,
+            saved ? "#FF99C2" : "#FFFFFF", saved ? "좋아요 취소" : "좋아요");
     }
 
     protected override void Update()
     {
         base.Update();
-        bool wide = DrawWidth >= 585;
-        genre.Alpha = wide ? 1 : 0;
-        float width = Math.Max(10, (wide ? DrawWidth * .58f : DrawWidth - 150) - 105);
-        info.Width = title.MaxWidth = artist.MaxWidth = width;
-    }
+        float offset = CarouselGeometry.GetPanelXOffset(viewport, this);
+        TopLevelContent.OriginPosition = new Vector2(-offset, 0);
+        actions.X = -TopLevelContent.X - offset - 10;
+        float available = Math.Max(15, TopLevelContent.DrawWidth + actions.X - actions.DrawWidth - 45);
+        title.MaxWidth = artist.MaxWidth = available;
 
-    protected override bool OnHover(HoverEvent e)
-    {
-        hover.FadeTo(.055f, 100, Easing.OutQuint);
-        info.MoveToX(100, 210, Easing.OutQuint);
-        return true;
-    }
-
-    protected override void OnHoverLost(HoverLostEvent e)
-    {
-        hover.FadeOut(520, Easing.OutQuint);
-        info.MoveToX(96, 380, Easing.OutQuint);
-        base.OnHoverLost(e);
-    }
-
-    protected override bool OnClick(ClickEvent e)
-    {
-        hover.FadeTo(.20f).FadeTo(.055f, 430, Easing.OutQuint);
-        return base.OnClick(e);
+        // The supplied originals have known tempo. Drive the actual Panel.PulsatingBox
+        // from the transport clock, including its upstream 40ms early beat activation.
+        if (!Selected.Value || !session.IsPlaying || session.Current?.Id != Song.Id) { lastBeat = -1; return; }
+        int bpm = Song.Id switch { "night-drive" => 100, "chrome-bloom" => 170, "soft-focus" => 86, "afterimage" => 122, _ => 0 };
+        if (bpm == 0) return;
+        int beat = (int)((session.Position + .04) * bpm / 60);
+        if (beat == lastBeat) return;
+        lastBeat = beat;
+        Pulse(beat, 60000d / bpm);
     }
 }
 
@@ -170,11 +204,11 @@ internal partial class ContentRowAction : ClickableContainer, IHasTooltip
         X = x;
         Masking = true;
         CornerRadius = 17;
-        glyph = Look.Icon(icon, 15, "#A8B0AB");
+        glyph = Look.Icon(icon, 15, "#DBCBD9");
         glyph.Anchor = glyph.Origin = Anchor.Centre;
         Children =
         [
-            highlight = new Box { RelativeSizeAxes = Axes.Both, Colour = Look.C("#C7FA63"), Alpha = 0 },
+            highlight = new Box { RelativeSizeAxes = Axes.Both, Colour = Look.C("#FF83B8"), Alpha = 0 },
             glyph,
         ];
     }
@@ -225,14 +259,17 @@ public partial class ContentCover : CompositeDrawable
     private readonly Sprite image;
     private readonly CancellationTokenSource cancellation = new();
 
-    public ContentCover(TextureStore textures, Song song)
+    public ContentCover(TextureStore textures, Song song, bool backdrop = false)
     {
         this.textures = textures;
         this.song = song;
         Masking = true;
         CornerRadius = 3;
-        var glyph = Look.Icon(FontAwesome.Solid.Music, 14, "#B7C2B0");
+        var glyph = Look.Icon(FontAwesome.Solid.Music, 14, "#CDB5C7");
         glyph.Anchor = glyph.Origin = Anchor.Centre;
+        glyph.RelativeSizeAxes = Axes.Both;
+        glyph.Size = new Vector2(.28f);
+        glyph.Alpha = backdrop ? 0 : 1;
         image = new Sprite { RelativeSizeAxes = Axes.Both, FillMode = FillMode.Fill, Anchor = Anchor.Centre, Origin = Anchor.Centre };
         Drawable artwork = image;
         if (song.IsOnline)
@@ -244,7 +281,7 @@ public partial class ContentCover : CompositeDrawable
             image.Texture = textures.Get(song.Cover);
         InternalChildren =
         [
-            new Box { RelativeSizeAxes = Axes.Both, Colour = Look.C("#344137") },
+            new Box { RelativeSizeAxes = Axes.Both, Colour = ColourInfo.GradientVertical(Look.C("#764D6B"),Look.C("#392D43")), Alpha = backdrop ? 0 : 1 },
             glyph, artwork,
         ];
     }
@@ -255,7 +292,12 @@ public partial class ContentCover : CompositeDrawable
             && (url.Host.EndsWith(".ytimg.com", StringComparison.OrdinalIgnoreCase)
                 || url.Host.EndsWith(".googleusercontent.com", StringComparison.OrdinalIgnoreCase)
                 || url.Host.EndsWith(".ggpht.com", StringComparison.OrdinalIgnoreCase)))
-            _ = fetchArt(url.AbsoluteUri, cancellation.Token);
+        {
+            string artwork = url.AbsoluteUri;
+            if (url.Host.EndsWith(".googleusercontent.com", StringComparison.OrdinalIgnoreCase))
+                artwork = artwork.Replace("=w120-h120-", "=w512-h512-", StringComparison.Ordinal);
+            _ = fetchArt(artwork, cancellation.Token);
+        }
     }
 
     private async Task fetchArt(string url, CancellationToken token)

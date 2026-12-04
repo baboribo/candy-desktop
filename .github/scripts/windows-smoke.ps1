@@ -19,6 +19,43 @@ if (-not ($registryPaths | Where-Object { (Get-ItemProperty $_ -ErrorAction Sile
     if ($install.ExitCode -ne 0) { throw "WebView2 setup exited $($install.ExitCode)." }
 }
 
+# Public YouTube playback can require regional availability, cookies or a human gesture.
+# Only fixed labels and numeric timing leave this probe. Upstream availability is advisory.
+function Measure-PublicPlayback([IO.StreamReader] $Reader, [IO.StreamWriter] $Writer) {
+    $videoId = 'RgOQ-ArGc9s'
+    $result = 'Public YouTube Music playback not confirmed.'
+    $first = $null
+    $elapsed = [Diagnostics.Stopwatch]::StartNew()
+    $limitSeconds = 25.0
+    $sentPause = $false
+    try {
+        $Writer.WriteLine((@{ action = 'open'; text = $videoId } | ConvertTo-Json -Compress))
+        while ($elapsed.Elapsed.TotalSeconds -lt $limitSeconds) {
+            $left = [TimeSpan]::FromSeconds([Math]::Max(0.05, $limitSeconds - $elapsed.Elapsed.TotalSeconds))
+            $line = $Reader.ReadLineAsync().WaitAsync($left).GetAwaiter().GetResult()
+            if ($null -eq $line) { break }
+            $message = $line | ConvertFrom-Json
+            $state = $message.state
+            if ($message.type -ne 'state' -or $state.videoId -cne $videoId -or $state.error -or
+                $state.ended -or $state.duration -le 0 -or $state.position -lt 0) { continue }
+            if ($sentPause) {
+                if (-not $state.playing) { $result += ' Pause confirmed.'; break }
+            } elseif ($state.playing) {
+                if ($null -eq $first) { $first = [double]$state.position; continue }
+                $progress = [double]$state.position - $first
+                if ($progress -lt 0.5) { continue }
+                $result = 'Public YouTube Music playback progressed {0:N2} s (duration {1:N1} s).' -f $progress, $state.duration
+                $Writer.WriteLine('{"action":"pause"}')
+                $sentPause = $true
+                $limitSeconds = [Math]::Min($limitSeconds, $elapsed.Elapsed.TotalSeconds + 4)
+            }
+        }
+    } catch {
+        # Timeouts, missing service data and a closed pipe retain the last confirmed result.
+    }
+    return $result
+}
+
 $name = 'CandyMusic-' + [Guid]::NewGuid().ToString('N')
 $pipe = [IO.Pipes.NamedPipeServerStream]::new($name, 'InOut', 1, 'Byte', 'Asynchronous, CurrentUserOnly')
 $helper = Start-Process (Join-Path $player 'web/Candy.Web.exe') -ArgumentList $name -PassThru
@@ -29,6 +66,11 @@ try {
     $greeting = $reader.ReadLineAsync().WaitAsync($limit).GetAwaiter().GetResult() | ConvertFrom-Json
     if ($greeting.type -ne 'ready') { throw "WebView2 did not initialise. $($greeting.message)" }
     Write-Output 'The packaged companion created a WebView2 controller.'
+    $writer = [IO.StreamWriter]::new($pipe, [Text.UTF8Encoding]::new($false), 1024, $true)
+    $writer.AutoFlush = $true
+    $liveResult = Measure-PublicPlayback $reader $writer
+    Write-Output $liveResult
+    if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $liveResult }
 }
 finally {
     $pipe.Dispose()
