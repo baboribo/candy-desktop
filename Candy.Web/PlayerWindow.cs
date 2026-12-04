@@ -63,6 +63,9 @@ internal sealed class PlayerWindow : Form
     private int navigation;
     private ulong navigationId;
     private bool loadingPage;
+    private string navigationPhase = "Pending";
+    private int httpStatus;
+    private bool awaitingStart;
     private string? completedId;
     private PlayerSnapshot? lastState;
     private string? lastError;
@@ -195,13 +198,33 @@ internal sealed class PlayerWindow : Form
             navigation++;
             navigationId = e.NavigationId;
             loadingPage = true;
+            navigationPhase = "Pending";
+            httpStatus = 0;
             waitingSince = DateTime.UtcNow;
             lastError = null;
+        };
+        core.DOMContentLoaded += async (_, e) =>
+        {
+            if (e.NavigationId != navigationId || !AtMusic || stopping) return;
+            // First-party music can start before slower subresources finish loading.
+            // Install is idempotent in case document creation initially saw a transient origin.
+            try
+            {
+                await core.ExecuteScriptAsync(PlayerPage.Install);
+                if (e.NavigationId == navigationId && !stopping && navigationPhase == "Pending")
+                {
+                    loadingPage = false;
+                    navigationPhase = "DomReady";
+                }
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or COMException) { }
         };
         core.NavigationCompleted += (_, e) =>
         {
             if (e.NavigationId != navigationId) return;
             loadingPage = false;
+            navigationPhase = e.IsSuccess ? "Complete" : "Failed";
+            httpStatus = Math.Clamp(e.HttpStatusCode, 0, 599);
             if (!e.IsSuccess && e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
                 Report($"YouTube Music 페이지를 열 수 없습니다 ({e.WebErrorStatus}). 연결을 확인하고 새로고침해 주세요.");
             else if (selectedId.Length > 0 && view.Source?.Host is "consent.youtube.com" or "consent.google.com" or "accounts.google.com")
@@ -336,8 +359,12 @@ internal sealed class PlayerWindow : Form
         var core = view.CoreWebView2;
         switch (command.Action)
         {
+            case "diagnose":
+                await SendDiagnosticAsync();
+                break;
             case "open" when PlayerProtocol.IsVideoId(command.Text):
                 ResetState(command.Text!);
+                awaitingStart = true;
                 pendingTransport = "play";
                 SetEmbedded();
                 publicAddress = MusicAddress.Watch(selectedId);
@@ -375,7 +402,9 @@ internal sealed class PlayerWindow : Form
             case "play":
             case "pause":
                 pendingTransport = command.Action;
-                if (AtMusic && await ControlAsync(command.Action, 0)) pendingTransport = null;
+                awaitingStart = command.Action == "play";
+                waitingSince = DateTime.UtcNow;
+                if (!loadingPage && AtMusic && await ControlAsync(command.Action, 0)) pendingTransport = null;
                 break;
             case "volume" when double.IsFinite(command.Value):
                 volume = Math.Clamp(command.Value, 0, 1);
@@ -392,6 +421,7 @@ internal sealed class PlayerWindow : Form
     {
         navigation++;
         selectedId = id;
+        awaitingStart = false;
         completedId = null;
         loadingPage = true;
         pendingTransport = null;
@@ -399,6 +429,35 @@ internal sealed class PlayerWindow : Form
         lastState = null;
         lastError = null;
         waitingSince = DateTime.UtcNow;
+    }
+
+    private sealed record MediaProbe(bool Controller, int ReadyState, int PlayerState, int MediaError, bool ServiceError);
+
+    private async Task SendDiagnosticAsync()
+    {
+        string surface = view.Source?.Host switch
+        {
+            "music.youtube.com" => "Music",
+            "accounts.google.com" or "accounts.youtube.com" => "Account",
+            "consent.google.com" or "consent.youtube.com" => "Consent",
+            _ => view.Source?.Scheme == "about" ? "Blank" : "Other"
+        };
+        MediaProbe? probe = null;
+        if (AtMusic)
+        {
+            try
+            {
+                string json = await view.CoreWebView2.ExecuteScriptAsync("window.__candyPlayer?.diagnostics() ?? null");
+                probe = JsonSerializer.Deserialize<MediaProbe>(json, PlayerProtocol.Json);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or COMException or JsonException) { }
+        }
+        string media = probe?.ReadyState switch { 0 => "Empty", 1 => "Metadata", 2 => "Current", 3 => "Future", 4 => "Enough", _ => "None" };
+        int state = probe?.PlayerState is -1 or 0 or 1 or 2 or 3 or 5 ? probe.PlayerState : -2;
+        // Allowlisted statuses only. Page URLs, search terms, metadata and error text are never included.
+        string summary = $"surface={surface};navigation={navigationPhase};http={httpStatus};bridge={(probe == null ? "Absent" : "Ready")}"
+                         + $";controller={probe?.Controller == true};media={media};playerState={state};mediaError={Math.Clamp(probe?.MediaError ?? 0, 0, 4)};serviceError={probe?.ServiceError == true}";
+        outgoing.Writer.TryWrite(new("diagnostic", Message: summary));
     }
 
     private async Task<bool> ControlAsync(string action, double value)
@@ -411,7 +470,7 @@ internal sealed class PlayerWindow : Form
     private async Task PollAsync()
     {
         if (reading || stopping || handingOff || externalControl) return;
-        if (pendingTransport == "play" && DateTime.UtcNow - waitingSince > TimeSpan.FromSeconds(20) && lastError is null)
+        if (awaitingStart && DateTime.UtcNow - waitingSince > TimeSpan.FromSeconds(15) && lastError is null)
             Report("YouTube Music 창을 열어 곡의 재생 가능 여부를 확인해 주세요.");
         if (loadingPage || !AtMusic) return;
         reading = true;
@@ -427,6 +486,7 @@ internal sealed class PlayerWindow : Form
             // A previous page's late snapshot can arrive while the next watch page is loading.
             if (pendingTransport != null && selectedId.Length > 0 && state.VideoId != selectedId) return;
             selectedId = state.VideoId;
+            if (state.Playing) awaitingStart = false;
             if (applyVolume && await ControlAsync("volume", volume) && version == navigation) applyVolume = false;
             string? wanted = pendingTransport;
             if (wanted != null && await ControlAsync(wanted, 0) && version == navigation && wanted == pendingTransport)
@@ -450,6 +510,8 @@ internal sealed class PlayerWindow : Form
             if (message.ValueKind != JsonValueKind.Object || !message.TryGetProperty("type", out var kind)) return;
             if (kind.GetString() == "gesture")
                 Report("YouTube Music 창의 재생 버튼을 눌러 주세요.");
+            else if (kind.GetString() == "media-failure")
+                Report("이 곡을 재생하지 못했습니다. YouTube Music 창에서 서비스 안내를 확인해 주세요.");
             else if (kind.GetString() == "ended" && message.TryGetProperty("state", out var data))
             {
                 var state = data.Deserialize<PlayerSnapshot>(PlayerProtocol.Json);

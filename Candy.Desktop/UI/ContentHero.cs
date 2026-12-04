@@ -18,6 +18,7 @@ internal partial class ContentHero : CompositeDrawable
     private readonly TextureStore textures;
     private readonly Container art;
     private readonly BeatmapTitleWedge wedge;
+    public Drawable TitlePanel { get; }
     private Song? selected;
     private Drawable? previousArt;
     private string? lastArt;
@@ -47,12 +48,12 @@ internal partial class ContentHero : CompositeDrawable
             if (!string.IsNullOrWhiteSpace(term)) search(term);
         });
         // Same corner-hiding offset, shear and anchor as the left column in SongSelect.
-        AddInternal(new Container
+        TitlePanel = new Container
         {
             RelativeSizeAxes = Axes.X, Width = .45f, AutoSizeAxes = Axes.Y,
             Shear = OsuGame.SHEAR, Padding = new MarginPadding { Top = -20, Left = -20 },
             Child = new ShearAligningWrapper(wedge)
-        });
+        };
     }
 
     public void ShowSong(Song? song, bool queueEntry)

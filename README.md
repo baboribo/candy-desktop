@@ -4,7 +4,7 @@ Candy는 osu!framework로 만든 Windows용 비공식 YouTube Music 플레이어
 
 ![Candy의 곡 선택 화면. 왼쪽에 선택한 곡의 커버와 재생 버튼, 오른쪽에 곡 목록, 아래에 현재 재생 중인 곡이 있습니다.](docs/song-select.webp)
 
-곡 선택 화면은 osu!lazer의 툴바, 곡 패널과 제목 웨지를 사용합니다. 하단의 재생 카드는 lazer의 Now Playing 플레이어이며, 오른쪽 목록 버튼을 누르면 현재 대기열이 펼쳐집니다. 원본 클래스와 Candy 곡 데이터가 연결되는 위치는 설계 노트에 정리했습니다. [UI 설계 노트](https://github.com/baboribo/candy-desktop/blob/main/docs/lazer-design.md)
+곡 선택 화면은 osu!lazer의 툴바, 곡 패널과 제목 웨지를 사용합니다. 하단의 재생 카드는 lazer의 Now Playing 플레이어이며, 오른쪽 목록 버튼을 누르면 현재 대기열이 펼쳐집니다. 빈 커버 영역을 길게 누르면 곡 정보와 목록이 물러나 앨범 아트를 볼 수 있습니다. 원본 클래스와 Candy 곡 데이터가 연결되는 위치는 설계 노트에 정리했습니다. [UI 설계 노트](https://github.com/baboribo/candy-desktop/blob/main/docs/lazer-design.md)
 
 ## Windows에서 실행
 
@@ -62,6 +62,6 @@ Candy는 osu!framework로 만든 Windows용 비공식 YouTube Music 플레이어
 
 2026년 12월 4일 기준으로 osu!framework 2026.1203.0, Microsoft.Web.WebView2 1.0.4370.26을 사용했습니다. 프레임워크가 가져오는 이미지 디코더는 보안 수정판 ImageSharp 3.2.1로 고정했습니다. 일부 간접 의존성은 최신 프레임워크 배포본에서도 오래된 버전을 사용합니다. 목록과 유지보수 확인 결과, BASS를 포함한 재배포 조건은 `THIRD-PARTY-NOTICES.md`와 `licenses`에 들어 있습니다. [osu!framework](https://github.com/ppy/osu-framework) · [WebView2 릴리스](https://learn.microsoft.com/microsoft-edge/webview2/release-notes/)
 
-Windows CI는 소스에서 자체 포함 ZIP을 만든 뒤 압축을 풀고 실제 실행 파일 두 개를 시작합니다. 재생 창의 WebView2 준비 메시지와 메인 창에서 내장곡의 재생 시간이 증가하는 것을 확인합니다. YouTube Music 참조 영상의 온라인 재생 결과는 실행 로그에 별도로 남깁니다. [Windows 검증 기록](https://github.com/baboribo/candy-desktop/actions/workflows/windows.yml)
+Windows CI는 소스에서 자체 포함 ZIP을 만든 뒤 압축을 풀고 실제 실행 파일 두 개를 시작합니다. 메인 창에서 내장곡의 재생 시간이 증가하는지 확인하고, WebView2에서 테스트용 음원을 재생·일시 정지·탐색·재개합니다. 실제 YouTube Music 참조 곡에서 재생 시간을 받았는지도 실행 로그에 별도로 남깁니다. [Windows 검증 기록](https://github.com/baboribo/candy-desktop/actions/workflows/windows.yml)
 
 실제 YouTube Music 검색과 공개 앨범 12곡, 재생목록 55곡 및 200곡 가져오기를 검증했습니다. Candy 운영 서버에서 참조 곡의 12판을 받아 원문과 번역을 표시했고, 시간표가 있는 가사 줄을 누르면 플레이어 위치가 해당 시점으로 이동하는 것을 확인했습니다.

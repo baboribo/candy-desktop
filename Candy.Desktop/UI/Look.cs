@@ -7,6 +7,8 @@ using osu.Framework.Input.Events;
 using osu.Framework.Localisation;
 using osuTK;
 using osu.Game.Overlays;
+using osu.Game.Graphics;
+using osu.Game.Graphics.Sprites;
 
 namespace Candy.Desktop.UI;
 
@@ -22,10 +24,10 @@ public static class Look
     public const string Pink = "#FF66AB";
 
     public static Colour4 C(string hex) => Colour4.FromHex(hex);
-    public static SpriteText Text(string text, float size, string color = Light, bool bold = false, bool italic = false) => new()
+    public static SpriteText Text(string text, float size, string color = Light, bool bold = false, bool italic = false) => new OsuSpriteText()
     {
         Text = text, Colour = C(color),
-        Font = new FontUsage("Candy", size, bold || italic ? "Bold" : "Regular", italic),
+        Font = OsuFont.GetFont(size: size, weight: bold ? FontWeight.Bold : FontWeight.Regular, italics: italic),
         UseFullGlyphHeight = true,
     };
     public static SpriteIcon Icon(IconUsage icon, float size, string color = Light) =>

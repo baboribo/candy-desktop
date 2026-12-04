@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Candy.Web" HintPath="$(CompanionDirectory)/Candy.Web.dll" />
+    <Reference Include="Candy.Online" HintPath="$(CompanionDirectory)/Candy.Online.dll" />
+    <Reference Include="Microsoft.Web.WebView2.Core" HintPath="$(CompanionDirectory)/Microsoft.Web.WebView2.Core.dll" />
+    <Reference Include="Microsoft.Web.WebView2.WinForms" HintPath="$(CompanionDirectory)/Microsoft.Web.WebView2.WinForms.dll" />
+    <None Include="$(CompanionDirectory)/WebView2Loader.dll" Link="WebView2Loader.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

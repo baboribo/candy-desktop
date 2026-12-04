@@ -80,7 +80,13 @@ public partial class ContentView : CompositeDrawable
             Anchor = Anchor.TopRight,
             Origin = Anchor.TopRight,
         };
-        AddInternal(pane);
+        var foreground = new Container
+        {
+            RelativeSizeAxes = Axes.Both, Anchor = Anchor.Centre, Origin = Anchor.Centre,
+            Children = [hero.TitlePanel, pane]
+        };
+        AddInternal(new osu.Game.Screens.Select.BackgroundReveal(foreground) { RelativeSizeAxes = Axes.Both, Width = .47f });
+        AddInternal(foreground);
         pane.Add(new Box
         {
             RelativeSizeAxes = Axes.Both,

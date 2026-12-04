@@ -19,6 +19,12 @@ if (-not ($registryPaths | Where-Object { (Get-ItemProperty $_ -ErrorAction Sile
     if ($install.ExitCode -ne 0) { throw "WebView2 setup exited $($install.ExitCode)." }
 }
 
+# The companion only publishes bounded diagnostic fields. Validate again at the public CI log boundary.
+function Get-PublicDiagnostics([string] $Value) {
+    $pattern = '\Asurface=(Music|Account|Consent|Blank|Other);navigation=(Pending|DomReady|Complete|Failed);http=(0|[1-5][0-9]{2});bridge=(Ready|Absent);controller=(True|False);media=(None|Empty|Metadata|Current|Future|Enough);playerState=(-2|-1|0|1|2|3|5);mediaError=[0-4];serviceError=(True|False)\z'
+    if ($Value -cmatch $pattern) { return $Value }
+}
+
 # Public YouTube playback can require regional availability, cookies or a human gesture.
 # Only fixed labels and numeric timing leave this probe. Upstream availability is advisory.
 function Measure-PublicPlayback([IO.StreamReader] $Reader, [IO.StreamWriter] $Writer) {
@@ -28,16 +34,43 @@ function Measure-PublicPlayback([IO.StreamReader] $Reader, [IO.StreamWriter] $Wr
     $elapsed = [Diagnostics.Stopwatch]::StartNew()
     $limitSeconds = 25.0
     $sentPause = $false
+    $sentPlay = $false
+    $nextDiagnostic = 1
+    $read = $null
+    $sawState = $matched = $mediaDuration = $gesture = $false
+    $diagnostic = 'diagnostic=Unavailable'
     try {
         $Writer.WriteLine((@{ action = 'open'; text = $videoId } | ConvertTo-Json -Compress))
         while ($elapsed.Elapsed.TotalSeconds -lt $limitSeconds) {
-            $left = [TimeSpan]::FromSeconds([Math]::Max(0.05, $limitSeconds - $elapsed.Elapsed.TotalSeconds))
-            $line = $Reader.ReadLineAsync().WaitAsync($left).GetAwaiter().GetResult()
+            if (-not $sentPlay -and -not $sentPause -and $elapsed.Elapsed.TotalSeconds -ge 5) {
+                $Writer.WriteLine('{"action":"play"}')
+                $sentPlay = $true
+            }
+            if ($elapsed.Elapsed.TotalSeconds -ge $nextDiagnostic) {
+                $Writer.WriteLine('{"action":"diagnose"}')
+                $nextDiagnostic += 7
+            }
+            if ($null -eq $read) { $read = $Reader.ReadLineAsync() }
+            if (-not $read.Wait(200)) { continue }
+            $line = $read.GetAwaiter().GetResult()
+            $read = $null
             if ($null -eq $line) { break }
             $message = $line | ConvertFrom-Json
+            if ($message.type -eq 'diagnostic') {
+                $safe = Get-PublicDiagnostics $message.message
+                if ($safe) { $diagnostic = $safe }
+                continue
+            }
+            if ($message.type -eq 'notice' -and $message.message -ceq 'YouTube Music 창의 재생 버튼을 눌러 주세요.') {
+                $gesture = $true
+            }
+            if ($message.type -ne 'state') { continue }
+            $sawState = $true
             $state = $message.state
-            if ($message.type -ne 'state' -or $state.videoId -cne $videoId -or $state.error -or
-                $state.ended -or $state.duration -le 0 -or $state.position -lt 0) { continue }
+            if ($state.videoId -cne $videoId) { continue }
+            $matched = $true
+            if ($state.duration -gt 0) { $mediaDuration = $true }
+            if ($state.error -or $state.ended -or $state.duration -le 0 -or $state.position -lt 0) { continue }
             if ($sentPause) {
                 if (-not $state.playing) { $result += ' Pause confirmed.'; break }
             } elseif ($state.playing) {
@@ -52,6 +85,9 @@ function Measure-PublicPlayback([IO.StreamReader] $Reader, [IO.StreamWriter] $Wr
         }
     } catch {
         # Timeouts, missing service data and a closed pipe retain the last confirmed result.
+    }
+    if (-not $sentPause) {
+        $result += " State received=$sawState, ID matched=$matched, positive duration=$mediaDuration, gesture requested=$gesture. $diagnostic"
     }
     return $result
 }
@@ -77,6 +113,16 @@ finally {
     if (-not $helper.WaitForExit(5000)) { $helper.Kill($true) }
     $helper.Dispose()
 }
+
+# This separate fixture serves generated media from memory. It runs the published companion
+# and verifies the production pipe and WebView2 bridge independently of upstream availability.
+$fixture = Join-Path $stage 'fixture'
+$fixtureProject = Join-Path $PSScriptRoot 'web-fixture/Candy.Fixture.csproj'
+$companion = Join-Path $player 'web'
+& dotnet publish $fixtureProject -c Release -r win-x64 --self-contained false "-p:CompanionDirectory=$companion" -o $fixture
+if ($LASTEXITCODE -ne 0) { throw 'Could not build the WebView2 fixture host.' }
+& (Join-Path $fixture 'Candy.Fixture.exe')
+if ($LASTEXITCODE -ne 0) { throw 'The packaged WebView2 media bridge failed its controlled playback test.' }
 
 # The hosted VM has no dedicated GPU. Use Mesa on this unpacked test copy only.
 $mesa = Join-Path $stage 'mesa.7z'

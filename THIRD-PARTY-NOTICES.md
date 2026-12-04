@@ -17,7 +17,7 @@ Candy.Desktop contains the original Inter Regular, SemiBold and Bold bitmap font
 
 ## osu!lazer UI source
 
-Candy includes source from osu!lazer commit `78282ec7ff692bc06498313a341cb7b300f349b6`, © 2025 ppy Pty Ltd. See `licenses/osu-lazer-MIT.txt` for its MIT license. The local paths below are relative to `Candy.Desktop/ThirdParty/osu`. The skyline artwork, four bundled tracks and short UI feedback sounds were created for Candy. [Upstream source tree](https://github.com/ppy/osu/tree/78282ec7ff692bc06498313a341cb7b300f349b6)
+Candy includes source from osu!lazer commit `78282ec7ff692bc06498313a341cb7b300f349b6`, © 2025 ppy Pty Ltd. See `licenses/osu-lazer-MIT.txt` for its MIT license. The local paths below are relative to `Candy.Desktop/ThirdParty/osu`. The skyline artwork, four bundled tracks, triangle-border fragment shader and short UI feedback sounds were created for Candy. [Upstream source tree](https://github.com/ppy/osu/tree/78282ec7ff692bc06498313a341cb7b300f349b6)
 
 | Local file | Source form | Pinned upstream file |
 | --- | --- | --- |
@@ -87,6 +87,7 @@ Candy includes source from osu!lazer commit `78282ec7ff692bc06498313a341cb7b300f
 | `Toolbar/HotkeyDisplay.cs` | Adapted | [Graphics/UserInterface/HotkeyDisplay.cs](https://github.com/ppy/osu/blob/78282ec7ff692bc06498313a341cb7b300f349b6/osu.Game/Graphics/UserInterface/HotkeyDisplay.cs) |
 | `Toolbar/Toolbar.cs` | Adapted | [Overlays/Toolbar/Toolbar.cs](https://github.com/ppy/osu/blob/78282ec7ff692bc06498313a341cb7b300f349b6/osu.Game/Overlays/Toolbar/Toolbar.cs) |
 | `Toolbar/ToolbarButton.cs` | Adapted | [Overlays/Toolbar/ToolbarButton.cs](https://github.com/ppy/osu/blob/78282ec7ff692bc06498313a341cb7b300f349b6/osu.Game/Overlays/Toolbar/ToolbarButton.cs) |
+| `Wedge/BackgroundReveal.cs` | Adapted | [Screens/Select/SongSelect.cs](https://github.com/ppy/osu/blob/78282ec7ff692bc06498313a341cb7b300f349b6/osu.Game/Screens/Select/SongSelect.cs) |
 | `Wedge/BeatmapTitleWedge.Statistic.cs` | Adapted | [Screens/Select/BeatmapTitleWedge.Statistic.cs](https://github.com/ppy/osu/blob/78282ec7ff692bc06498313a341cb7b300f349b6/osu.Game/Screens/Select/BeatmapTitleWedge.Statistic.cs) |
 | `Wedge/BeatmapTitleWedge.cs` | Adapted | [Screens/Select/BeatmapTitleWedge.cs](https://github.com/ppy/osu/blob/78282ec7ff692bc06498313a341cb7b300f349b6/osu.Game/Screens/Select/BeatmapTitleWedge.cs) |
 | `Wedge/SourcePill.cs` | Adapted | [Beatmaps/Drawables/BeatmapSetOnlineStatusPill.cs](https://github.com/ppy/osu/blob/78282ec7ff692bc06498313a341cb7b300f349b6/osu.Game/Beatmaps/Drawables/BeatmapSetOnlineStatusPill.cs) |

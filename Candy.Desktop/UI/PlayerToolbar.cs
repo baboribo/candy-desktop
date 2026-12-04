@@ -93,10 +93,13 @@ internal partial class PlayerToolbar(Action<Page> navigate, Action goBack, Actio
             state = new Box
             {
                 RelativeSizeAxes = Axes.Both, Depth = float.MaxValue, Alpha = 0,
-                Colour = new OsuColour().Carmine.Opacity(180), Blending = BlendingParameters.Additive
+                Blending = BlendingParameters.Additive
             };
             BackgroundContent.Add(state);
         }
+
+        [BackgroundDependencyLoader]
+        private void load(OsuColour colours) => state.Colour = colours.Carmine.Opacity(180);
 
         public void AddLabel(string text)
         {
@@ -106,7 +109,6 @@ internal partial class PlayerToolbar(Action<Page> navigate, Action goBack, Actio
                 Anchor = Anchor.CentreLeft, Origin = Anchor.CentreLeft, Text = text, Font = OsuFont.Style.Body
             });
         }
-
     }
 
     private partial class RightDestination(string name, string description, Action action, float width)
