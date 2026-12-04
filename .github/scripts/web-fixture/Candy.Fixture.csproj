@@ -8,6 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="clock.webm" LogicalName="Candy.Fixture.clock.webm" />
     <Reference Include="Candy.Web" HintPath="$(CompanionDirectory)/Candy.Web.dll" />
     <Reference Include="Candy.Online" HintPath="$(CompanionDirectory)/Candy.Online.dll" />
     <Reference Include="Microsoft.Web.WebView2.Core" HintPath="$(CompanionDirectory)/Microsoft.Web.WebView2.Core.dll" />

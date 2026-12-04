@@ -114,16 +114,6 @@ finally {
     $helper.Dispose()
 }
 
-# This separate fixture serves generated media from memory. It runs the published companion
-# and verifies the production pipe and WebView2 bridge independently of upstream availability.
-$fixture = Join-Path $stage 'fixture'
-$fixtureProject = Join-Path $PSScriptRoot 'web-fixture/Candy.Fixture.csproj'
-$companion = Join-Path $player 'web'
-& dotnet publish $fixtureProject -c Release -r win-x64 --self-contained false "-p:CompanionDirectory=$companion" -o $fixture
-if ($LASTEXITCODE -ne 0) { throw 'Could not build the WebView2 fixture host.' }
-& (Join-Path $fixture 'Candy.Fixture.exe')
-if ($LASTEXITCODE -ne 0) { throw 'The packaged WebView2 media bridge failed its controlled playback test.' }
-
 # The hosted VM has no dedicated GPU. Use Mesa on this unpacked test copy only.
 $mesa = Join-Path $stage 'mesa.7z'
 Invoke-WebRequest 'https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z' -OutFile $mesa
@@ -149,6 +139,7 @@ $app = Start-Process (Join-Path $player 'Candy.exe') -PassThru
 try {
     $deadline = [DateTime]::UtcNow.AddSeconds(90)
     $lastInput = [DateTime]::MinValue
+    $played = $false
     while ([DateTime]::UtcNow -lt $deadline) {
         $app.Refresh()
         if ($app.HasExited) { throw "Candy exited unexpectedly ($($app.ExitCode))." }
@@ -156,7 +147,8 @@ try {
             $state = Get-Content -LiteralPath $shelf -Raw -Encoding utf8 | ConvertFrom-Json
             if ($state.Current.TrackFile -and $state.History.Count -gt 0 -and $state.Position -gt 0.1) {
                 Write-Output "Candy played $($state.Current.Title) to $($state.Position) seconds."
-                return
+                $played = $true
+                break
             }
         }
         if ($app.MainWindowHandle -ne 0 -and ([DateTime]::UtcNow - $lastInput).TotalSeconds -ge 4) {
@@ -168,7 +160,7 @@ try {
         }
         Start-Sleep -Milliseconds 300
     }
-    throw 'The packaged desktop player did not persist an advancing local track.'
+    if (-not $played) { throw 'The packaged desktop player did not persist an advancing local track.' }
 }
 finally {
     if (-not $app.HasExited) {
@@ -180,3 +172,13 @@ finally {
     $log = Get-ChildItem $logDir -Filter '*.runtime.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if ($log) { Get-Content $log.FullName -Tail 12 }
 }
+
+# This separate fixture serves generated media from memory. It runs the published companion
+# and verifies the production pipe and WebView2 bridge independently of upstream availability.
+$fixture = Join-Path $stage 'fixture'
+$fixtureProject = Join-Path $PSScriptRoot 'web-fixture/Candy.Fixture.csproj'
+$companion = Join-Path $player 'web'
+& dotnet publish $fixtureProject -c Release -r win-x64 --self-contained false "-p:CompanionDirectory=$companion" -o $fixture
+if ($LASTEXITCODE -ne 0) { throw 'Could not build the WebView2 fixture host.' }
+& (Join-Path $fixture 'Candy.Fixture.exe')
+if ($LASTEXITCODE -ne 0) { throw 'The packaged WebView2 media bridge failed its controlled playback test.' }

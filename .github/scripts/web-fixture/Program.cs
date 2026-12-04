@@ -12,6 +12,10 @@ internal static class Program
     private const string watch = "https://music.youtube.com/watch?v=" + trackId;
     private static string stage = "window initialisation";
 
+    private static int documentsServed, documentsRejected, navigationStatus;
+    private static int states, matchedStates;
+    private static double lastDuration, lastPosition;
+
     [STAThread]
     private static int Main()
     {
@@ -35,13 +39,18 @@ internal static class Program
 
             form.Shown += async (_, _) =>
             {
-                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(35));
                 try
                 {
                     await VerifyTransport(pipe, browser, deadline.Token);
                     exitCode = 0;
                 }
-                catch (Exception) { /* Only the fixed stage name is written to CI logs. */ }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"Fixture {ex.GetType().Name}: HTTP={navigationStatus}, documents served={documentsServed}, rejected={documentsRejected}, states={states}, matched={matchedStates}, duration={lastDuration:F1}, position={lastPosition:F2}.");
+                    try { await PrintMediaStatus(browser); }
+                    catch (Exception) { Console.Error.WriteLine("Fixture DOM snapshot unavailable."); }
+                }
                 finally { form.Close(); }
             };
             Application.Run(form);
@@ -73,14 +82,24 @@ internal static class Program
     {
         // The origin check and all media commands belong to the shipped helper. This test host
         // supplies one HTML document with a real media element. All other page requests return 404.
+        // A real 15-second, 60-frame VP8 stream needs no audio output device on Windows Server.
+        using var clip = typeof(Program).Assembly.GetManifestResourceStream("Candy.Fixture.clock.webm")!;
+        using var bytes = new MemoryStream();
+        clip.CopyTo(bytes);
         var document = Encoding.UTF8.GetBytes(
-            "<!doctype html><meta charset=utf-8><video controls muted preload=none src='data:audio/wav;base64,"
-            + Convert.ToBase64String(CreateWave()) + "'></video>");
+            "<!doctype html><meta charset=utf-8><video controls muted preload=none src='data:video/webm;base64,"
+            + Convert.ToBase64String(bytes.ToArray()) + "'></video>");
         foreach (var scheme in new[] { "https://*", "http://*" })
             core.AddWebResourceRequestedFilter(scheme, CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
+        core.NavigationCompleted += (_, e) => navigationStatus = e.HttpStatusCode;
         core.WebResourceRequested += (_, e) =>
         {
             var expected = e.Request.Method == "GET" && e.Request.Uri == watch;
+            if (e.ResourceContext == CoreWebView2WebResourceContext.Document)
+            {
+                if (expected) documentsServed++;
+                else documentsRejected++;
+            }
             e.Response = expected
                 ? core.Environment.CreateWebResourceResponse(new MemoryStream(document, writable: false), 200, "OK",
                     "Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store")
@@ -88,27 +107,23 @@ internal static class Program
         };
     }
 
-    private static byte[] CreateWave()
+    private static async Task PrintMediaStatus(WebView2 browser)
     {
-        const int rate = 8000;
-        const int samples = 15 * rate;
-        using var stream = new MemoryStream();
-        using var writer = new BinaryWriter(stream, Encoding.ASCII, leaveOpen: true);
-        writer.Write("RIFF"u8);
-        writer.Write(36 + 2 * samples);
-        writer.Write("WAVEfmt "u8);
-        writer.Write(16);
-        writer.Write((short)1); // PCM
-        writer.Write((short)1);
-        writer.Write(rate);
-        writer.Write(2 * rate);
-        writer.Write((short)2);
-        writer.Write((short)16);
-        writer.Write("data"u8);
-        writer.Write(2 * samples);
-        for (int i = 0; i < samples; i++)
-            writer.Write((short)(450 * Math.Sin(2 * Math.PI * 220 * i / rate)));
-        return stream.ToArray();
+        // Only fixed booleans and numeric media state leave this ephemeral test profile.
+        const string script = """
+            (() => {
+                const v = document.querySelector('video');
+                return { locationMatched: location.href === 'https://music.youtube.com/watch?v=CandyTest01',
+                    bridge: !!window.__candyPlayer, video: !!v, ready: v?.readyState ?? -1,
+                    network: v?.networkState ?? -1, error: v?.error?.code ?? 0,
+                    paused: v?.paused ?? true, muted: v?.muted ?? false, ended: v?.ended ?? false,
+                    position: Number.isFinite(v?.currentTime) ? v.currentTime : -1,
+                    duration: Number.isFinite(v?.duration) ? v.duration : -1,
+                    frames: v?.getVideoPlaybackQuality().totalVideoFrames ?? -1 };
+            })()
+            """;
+        var json = await browser.ExecuteScriptAsync(script).WaitAsync(TimeSpan.FromSeconds(3));
+        Console.Error.WriteLine($"Fixture media {json}.");
     }
 
     private static async Task VerifyTransport(NamedPipeServerStream pipe, WebView2 browser, CancellationToken token)
@@ -124,7 +139,15 @@ internal static class Program
         async Task<PlayerSnapshot> StateWhere(Func<PlayerSnapshot, bool> match)
         {
             while (await Read() is { } message)
-                if (message is { Type: "state", State: { } s } && s.VideoId == trackId && match(s)) return s;
+            {
+                if (message is not { Type: "state", State: { } s }) continue;
+                states++;
+                if (s.VideoId != trackId) continue;
+                matchedStates++;
+                lastDuration = s.Duration;
+                lastPosition = s.Position;
+                if (match(s)) return s;
+            }
             throw new EndOfStreamException();
         }
 
@@ -151,5 +174,8 @@ internal static class Program
         stage = "resume";
         await Command("play");
         await StateWhere(s => s.Playing && s.Position > 8.5);
+        stage = "decoded frames";
+        string frames = await browser.ExecuteScriptAsync("document.querySelector('video').getVideoPlaybackQuality().totalVideoFrames").WaitAsync(token);
+        if (!int.TryParse(frames, out int count) || count < 2) throw new InvalidOperationException();
     }
 }
