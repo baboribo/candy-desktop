@@ -2,6 +2,8 @@
 
 Candy는 osu!framework로 만든 Windows용 비공식 YouTube Music 플레이어입니다. 탐색 화면, 대기열, 개인 플레이리스트, 재생 바와 동기화 가사는 Candy 창에서 조작합니다. 온라인 음원은 같은 앱에 포함된 WebView2 창에서 YouTube Music이 재생합니다.
 
+**[Windows x64 다운로드](https://github.com/baboribo/candy-desktop/releases/latest/download/Candy-win-x64.zip)** · [릴리즈 노트](https://github.com/baboribo/candy-desktop/releases/latest)
+
 ![Candy의 곡 선택 화면. 왼쪽에 선택한 곡의 커버와 재생 버튼, 오른쪽에 곡 목록, 아래에 현재 재생 중인 곡이 있습니다.](docs/song-select.webp)
 
 곡 선택 화면은 osu!lazer의 툴바, 곡 패널과 제목 웨지를 사용합니다. 하단의 재생 카드는 lazer의 Now Playing 플레이어이며, 오른쪽 목록 버튼을 누르면 현재 대기열이 펼쳐집니다. 빈 커버 영역을 길게 누르면 곡 정보와 목록이 물러나 앨범 아트를 볼 수 있습니다. 원본 클래스와 Candy 곡 데이터가 연결되는 위치는 설계 노트에 정리했습니다. [UI 설계 노트](https://github.com/baboribo/candy-desktop/blob/main/docs/lazer-design.md)
