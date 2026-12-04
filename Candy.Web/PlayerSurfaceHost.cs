@@ -38,7 +38,32 @@ internal static class PlayerSurfaceHost
             throw new Win32Exception(Marshal.GetLastPInvokeError());
     }
 
-    public static void FocusParent(nint parent) => SetFocus(parent);
+    public static void RestoreParentFocus(nint parent, nint childWindow)
+    {
+        // A command or sign-in redirect may finish after the user switched applications.
+        // Inspect the foreground input queue since a Chromium descendant can own focus.
+        if (GetForegroundWindow() != parent) return;
+        var info = new GuiThreadInfo { Size = (uint)Marshal.SizeOf<GuiThreadInfo>() };
+        if (GetGUIThreadInfo(0, ref info) && (info.Focus == childWindow || IsChild(childWindow, info.Focus)))
+            SetFocus(parent);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct GuiThreadInfo
+    {
+        public uint Size, Flags;
+        public nint Active, Focus, Capture, MenuOwner, MoveSize, Caret;
+        public int CaretLeft, CaretTop, CaretRight, CaretBottom;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern nint GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern bool GetGUIThreadInfo(uint threadId, ref GuiThreadInfo info);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsChild(nint parent, nint window);
 
     [DllImport("user32.dll")]
     private static extern nint SetFocus(nint window);

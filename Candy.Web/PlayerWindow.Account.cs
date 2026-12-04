@@ -190,6 +190,8 @@ internal sealed partial class PlayerWindow
     private void CloseAccountPanel()
     {
         if (!interactiveAccount) return;
+        // Return native keyboard focus while the account document still owns its HWND.
+        RequestPanel(false);
         interactiveAccount = false;
         ++accountGeneration;
         if (accountView != null)
@@ -199,7 +201,6 @@ internal sealed partial class PlayerWindow
             if (!MusicAccountPage.IsMusic(accountView.CoreWebView2.Source)) DisposeAccount();
         }
         view.BringToFront();
-        RequestPanel(false);
     }
 
     private void DisposeAccount()

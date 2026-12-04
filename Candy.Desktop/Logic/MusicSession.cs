@@ -624,7 +624,8 @@ public sealed class MusicSession : IDisposable
         PlaybackError = error;
         ReleaseTrack();
         RefreshQueue();
-        Report(error);
+        Message = error;
+        Notify(save: true);
     }
 
     private void Report(string error) { Message = error; Notify(); }

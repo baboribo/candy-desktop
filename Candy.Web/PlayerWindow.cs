@@ -74,17 +74,26 @@ internal sealed partial class PlayerWindow : Form
 
     protected override void OnShown(EventArgs e)
     {
-        Hide();
+        HideSurface();
         base.OnShown(e);
         _ = RunAsync();
     }
 
+    private void HideSurface()
+    {
+        if (!Visible) return;
+        PlayerSurfaceHost.RestoreParentFocus(parentWindow, Handle);
+        Hide();
+    }
+
     private async Task ApplyViewportAsync(PlayerViewport viewport)
     {
+        if (Visible && !mediaOnly && viewport.Visible && viewport.MediaOnly)
+            PlayerSurfaceHost.RestoreParentFocus(parentWindow, Handle);
         mediaOnly = viewport.MediaOnly;
         if (!viewport.Visible || viewport.Width <= 0 || viewport.Height <= 0)
         {
-            Hide();
+            HideSurface();
             return;
         }
 
@@ -120,7 +129,7 @@ internal sealed partial class PlayerWindow : Form
 
     private void RequestPanel(bool visible)
     {
-        if (!visible) Hide();
+        if (!visible) HideSurface();
         outgoing.Writer.TryWrite(new("panel", Message: visible ? "show" : "hide"));
     }
 
@@ -141,7 +150,6 @@ internal sealed partial class PlayerWindow : Form
             if (stopping) return;
             if (interactiveAccount) CloseAccountPanel();
             else RequestPanel(false);
-            PlayerSurfaceHost.FocusParent(parentWindow);
         });
     }
 
@@ -309,7 +317,7 @@ internal sealed partial class PlayerWindow : Form
                 await ApplyViewportAsync(viewport);
                 break;
             case "hide":
-                Hide();
+                HideSurface();
                 break;
             case "open" when PlayerProtocol.IsVideoId(command.Text):
                 CloseAccountPanel();
