@@ -29,11 +29,16 @@ internal static class Program
         try
         {
             Directory.CreateDirectory(fixture);
-            File.WriteAllText(Path.Combine(fixture, "watch.html"),
-                "<!doctype html><html id='candy-fixture'><meta charset=utf-8><video controls muted preload=none src='/clock.webm'></video></html>");
             using (var video = typeof(Program).Assembly.GetManifestResourceStream("Candy.Fixture.clock.webm")!)
-            using (var file = File.Create(Path.Combine(fixture, "clock.webm")))
-                video.CopyTo(file);
+            using (var bytes = new MemoryStream())
+            {
+                video.CopyTo(bytes);
+                // WebView2 virtual hosts can stall local media range reads. Chromium decodes the
+                // generated VP8/Opus stream from the document, using the same real HTMLMediaElement.
+                File.WriteAllText(Path.Combine(fixture, "watch.html"),
+                    "<!doctype html><html id='candy-fixture'><meta charset=utf-8><video controls preload=auto src='data:video/webm;base64,"
+                    + Convert.ToBase64String(bytes.ToArray()) + "'></video></html>");
+            }
             ApplicationConfiguration.Initialize();
             var pipeName = PlayerProtocol.PipePrefix + Guid.NewGuid().ToString("N");
             using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1,
@@ -76,7 +81,7 @@ internal static class Program
             catch (UnauthorizedAccessException) { }
         }
         if (exitCode == 0)
-            Console.WriteLine("The real embedded media clock progressed while hidden, paused, sought, and resumed through Candy controls.");
+            Console.WriteLine("Real embedded VP8/Opus media started in the dock, advanced under the account panel and while hidden, paused, sought, and resumed.");
         else
             Console.Error.WriteLine($"Packaged WebView2 fixture failed during {stage}.");
         return exitCode;
@@ -179,25 +184,47 @@ internal static class Program
         if (CandyWindowProbe.FindChild(parent.Handle, (uint)Environment.ProcessId) != engine.Handle ||
             CandyWindowProbe.IsWindowVisible(engine.Handle)) throw new InvalidOperationException();
 
-        stage = "background media clock";
-        await Command("volume", value: 0);
+        stage = "public sign-in route";
+        var full = new PlayerViewport(40, 65, 710, 350, true);
+        var dock = new PlayerViewport(20, 55, 320, 210, true, MediaOnly: true);
+        await WaitForViewport(full);
+        await PublicSignInProbe.ObserveAsync(engine, browser, () => Command("signin"), token);
+        await Command("cancel-signin");
+        await WaitForViewport(full with { Visible = false });
+
+        stage = "visible media startup";
+        await WaitForViewport(dock);
+        await Command("volume", value: .05);
         await Command("open", trackId);
         var first = await StateWhere(s => s.Playing && Math.Abs(s.Duration - 15) < .1);
         await StateWhere(s => s.Playing && s.Position >= first.Position + .5);
 
-        if (CandyWindowProbe.IsWindowVisible(engine.Handle)) throw new InvalidOperationException("Track selection exposed the provider surface.");
-
-        stage = "inline viewport";
-        await WaitForViewport(new PlayerViewport(20, 55, 640, 320, true, MediaOnly: true));
+        stage = "compact media viewport";
         await WaitForScript("""
             (() => {
               const r = document.querySelector('video[data-candy-media-root]')?.getBoundingClientRect();
               return !!r && Math.abs(r.width - innerWidth) < 2 && Math.abs(r.height - innerHeight) < 2;
             })()
             """);
-        await WaitForViewport(new PlayerViewport(40, 65, 710, 350, true));
+        await WaitForViewport(full);
         await WaitForScript("!document.querySelector('[data-candy-media-root]') && document.documentElement.id === 'candy-fixture'");
-        await WaitForViewport(new PlayerViewport(40, 65, 710, 350, false));
+
+        stage = "audio during account navigation";
+        await Command("signin");
+        while (await Read() is { } panel)
+            if (panel is { Type: "panel", Message: "show" }) break;
+        await WaitForViewport(full);
+        if (!engine.Controls.OfType<WebView2>().Any(v => v != browser && v.Visible))
+            throw new InvalidOperationException("The account pane did not appear over playback.");
+        var covered = await StateWhere(s => s.Playing);
+        await StateWhere(s => s.Playing && s.Position > covered.Position + .5);
+        await Command("cancel-signin");
+
+        stage = "background audio continuity";
+        await WaitForViewport(full with { Visible = false });
+        var hidden = await StateWhere(s => s.Playing);
+        await StateWhere(s => s.Playing && s.Position > hidden.Position + .5);
+        await WaitForViewport(dock);
 
         stage = "pause";
         await Command("pause");
@@ -217,10 +244,6 @@ internal static class Program
         await VerifyAccount("false", "guest");
         await VerifyAccount("true", "signed-in");
         await VerifyAccount("undefined", "unknown");
-
-        stage = "public sign-in route";
-        await PublicSignInProbe.ObserveAsync(engine, browser, () => Command("signin"), token);
-        await Command("cancel-signin");
 
         stage = "seek";
         await Command("seek", value: 8);
