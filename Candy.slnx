@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="Candy.Desktop/Candy.Desktop.csproj" />
+  <Project Path="Candy.Online/Candy.Online.csproj" />
+  <Project Path="Candy.Web/Candy.Web.csproj" />
+</Solution>

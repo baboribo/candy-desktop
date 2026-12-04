@@ -1,0 +1,11 @@
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageVersion Include="ppy.osu.Framework" Version="2026.1203.0" />
+    <!-- osu!framework uses ImageSharp for texture decoding. Pull in its patched 3.x release. -->
+    <PackageVersion Include="SixLabors.ImageSharp" Version="3.2.1" />
+  </ItemGroup>
+</Project>
