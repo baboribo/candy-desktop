@@ -219,7 +219,7 @@ internal static class Program
         await VerifyAccount("undefined", "unknown");
 
         stage = "public sign-in route";
-        await PublicSignInProbe.ObserveAsync(engine, () => Command("signin"), token);
+        await PublicSignInProbe.ObserveAsync(engine, browser, () => Command("signin"), token);
         await Command("cancel-signin");
 
         stage = "seek";

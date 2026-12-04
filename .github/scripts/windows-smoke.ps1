@@ -21,7 +21,7 @@ if (-not ($registryPaths | Where-Object { (Get-ItemProperty $_ -ErrorAction Sile
 
 # The companion only publishes bounded diagnostic fields. Validate again at the public CI log boundary.
 function Get-PublicDiagnostics([string] $Value) {
-    $pattern = '\Asurface=(Music|Account|Consent|Blank|Other);navigation=(Pending|DomReady|Complete|Failed);http=(0|[1-5][0-9]{2});bridge=(Ready|Absent);controller=(True|False);media=(None|Empty|Metadata|Current|Future|Enough);playerState=(-2|-1|0|1|2|3|5);mediaError=[0-4];serviceError=(True|False)\z'
+    $pattern = '\Asurface=(Music|Account|Consent|Blank|Other);navigation=(Pending|DomReady|Complete|Failed);http=(0|[1-5][0-9]{2});bridge=(Ready|Absent);controller=(True|False);media=(None|Empty|Metadata|Current|Future|Enough);playerState=(-2|-1|0|1|2|3|5);mediaError=[0-4];serviceError=(True|False);playability=(Unknown|OK|LoginRequired|AgeCheckRequired|Unplayable|Error|Other)\z'
     if ($Value -cmatch $pattern) { return $Value }
 }
 
@@ -109,10 +109,18 @@ function Test-PublicPlayback([IntPtr] $ParentWindow) {
         Write-Output 'The packaged playback engine is a hidden child of the actual Candy desktop window.'
         $writer = [IO.StreamWriter]::new($pipe, [Text.UTF8Encoding]::new($false), 1024, $true)
         $writer.AutoFlush = $true
+        $writer.WriteLine('{"action":"viewport","viewport":{"x":18,"y":160,"width":320,"height":210,"visible":true,"mediaOnly":true}}')
+        $deadline = [DateTime]::UtcNow.AddSeconds(8)
+        while ([DateTime]::UtcNow -lt $deadline -and (-not [CandyWindowProbe]::IsWindowVisible($embedded) -or
+               -not [CandyWindowProbe]::MatchesBounds($ParentWindow, $embedded, 18, 160, 320, 210))) { Start-Sleep -Milliseconds 100 }
+        if (-not [CandyWindowProbe]::IsWindowVisible($embedded) -or -not [CandyWindowProbe]::MatchesBounds($ParentWindow, $embedded, 18, 160, 320, 210)) {
+            throw 'The packaged player did not show the requested media viewport under the actual Candy window.'
+        }
         $liveResult = Measure-PublicPlayback $reader $writer
         Write-Output $liveResult
-        if ([CandyWindowProbe]::IsWindowVisible($embedded) -or [CandyWindowProbe]::HasVisibleTopLevel($helper.Id)) {
-            throw 'Selecting an online track opened a separate window or exposed the embedded browser.'
+        if (-not [CandyWindowProbe]::IsWindowVisible($embedded) -or -not [CandyWindowProbe]::MatchesBounds($ParentWindow, $embedded, 18, 160, 320, 210) -or
+            [CandyWindowProbe]::HasVisibleTopLevel($helper.Id)) {
+            throw 'The public track left the requested inline media viewport or opened a separate window.'
         }
         if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $liveResult }
     }
@@ -138,20 +146,23 @@ function Test-NativeOnlineSearch([Diagnostics.Process] $App, [string] $ShelfPath
     [CandyWindowProbe]::PressKeys($window, 13)
     $deadline = [DateTime]::UtcNow.AddSeconds(35)
     $selection = $false
+    $sawInlineDock = $false
     while ([DateTime]::UtcNow -lt $deadline) {
         if ($App.HasExited) { throw 'Candy exited while selecting an online search result.' }
         $state = Get-Content -LiteralPath $ShelfPath -Raw -Encoding utf8 | ConvertFrom-Json
         $selection = $state.Current.Id -ceq $trackId
         foreach ($engine in @(Get-Process -Name 'Candy.Web' -ErrorAction SilentlyContinue)) {
             if ([CandyWindowProbe]::HasVisibleTopLevel($engine.Id)) { throw 'Selecting a search result opened a separate window.' }
-            if ($selection -and [CandyWindowProbe]::FindChild($window, $engine.Id) -ne 0) {
-                Write-Output 'The native desktop search accepted a YouTube Music link and selected its result for playback inside Candy.'
+            $child = [CandyWindowProbe]::FindChild($window, $engine.Id)
+            if ([CandyWindowProbe]::IsVisibleMediaDock($window, $child)) { $sawInlineDock = $true }
+            if ($selection -and $sawInlineDock) {
+                Write-Output 'Native search selected its YouTube Music result, and the packaged player displayed the media dock inside Candy.'
                 return
             }
         }
-        Start-Sleep -Milliseconds 250
+        Start-Sleep -Milliseconds 80
     }
-    throw "The packaged Candy native search did not activate its embedded track. Selection persisted=$selection."
+    throw "The packaged native search did not display its selected track in the player. Selection persisted=$selection, inline dock=$sawInlineDock."
 }
 
 function Test-AccountSurface([Diagnostics.Process] $App) {

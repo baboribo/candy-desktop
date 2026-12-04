@@ -167,7 +167,7 @@ public partial class CandyGame : Game
     {
         if (view is ContentView content)
             history[historyIndex].Position = content.NavigationPosition;
-        if (view is AccountView && panelOpen)
+        if (view is AccountView)
             closePanel();
     }
 
@@ -180,7 +180,7 @@ public partial class CandyGame : Game
 
     private void closeAccountView()
     {
-        if (panelOpen) closePanel();
+        if (panelOpen && CurrentPage == Page.Account) closePanel();
         else if (historyIndex > 0) historyStep(-1);
         else Navigate(Page.Discover);
     }
@@ -188,7 +188,11 @@ public partial class CandyGame : Game
     private void onPanelRequested(bool visible)
     {
         if (visible && CurrentPage is not (Page.Account or Page.Service))
-            Navigate(Page.Service);
+        {
+            // A slow engine may finish opening after the listener already left the account page.
+            session.ClosePlayerPanel();
+            return;
+        }
         panelOpen = visible;
         (view as AccountView)?.SetPanelOpen(visible);
         if (!visible && CurrentPage == Page.Service && historyIndex > 0) historyStep(-1);
@@ -288,7 +292,12 @@ public partial class CandyGame : Game
         if (!OperatingSystem.IsWindows()) return;
         using var process = Process.GetCurrentProcess();
         windowHandle = process.MainWindowHandle;
-        if (windowHandle != 0) session.ParentWindow = windowHandle;
+        if (windowHandle != 0)
+        {
+            session.ParentWindow = windowHandle;
+            var savedProfile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Candy", "WebView2");
+            if (Directory.Exists(savedProfile)) session.RefreshAccount();
+        }
     }
 
     protected override void UpdateAfterChildren()
@@ -299,7 +308,7 @@ public partial class CandyGame : Game
         float scaleX = client.Width / DrawWidth;
         float scaleY = client.Height / DrawHeight;
         var fullSlot = panelOpen ? (view as AccountView)?.PanelSlot : null;
-        bool dock = fullSlot == null && (session.OnlinePlaybackActive || session.PlaybackError != null);
+        bool dock = fullSlot == null && session.Current?.IsOnline == true && (session.OnlinePlaybackActive || session.PlaybackError != null);
         float pixelsPerUnit = transport.DrawHeight > 0 ? transport.ScreenSpaceDrawQuad.AABBFloat.Height * scaleY / transport.DrawHeight : 1;
         transport.SetDockLayout(dock, pixelsPerUnit);
         if (contentPanel.Padding.Bottom != transport.Height)

@@ -26,6 +26,9 @@ public static class CandyWindowProbe
     private static extern bool GetWindowRect(IntPtr hwnd, out Rect bounds);
 
     [DllImport("user32.dll")]
+    private static extern bool GetClientRect(IntPtr hwnd, out Rect bounds);
+
+    [DllImport("user32.dll")]
     private static extern bool ScreenToClient(IntPtr hwnd, ref Point point);
 
     [DllImport("user32.dll", SetLastError = true)]
@@ -71,6 +74,18 @@ public static class CandyWindowProbe
         var corner = new Point { X = bounds.Left, Y = bounds.Top };
         return ScreenToClient(parent, ref corner) && corner.X == x && corner.Y == y
             && bounds.Right - bounds.Left == width && bounds.Bottom - bounds.Top == height;
+    }
+
+    public static bool IsVisibleMediaDock(IntPtr parent, IntPtr child)
+    {
+        if (child == IntPtr.Zero || !IsWindowVisible(child) || GetParent(child) != parent ||
+            !GetClientRect(parent, out var client) || !GetWindowRect(child, out var bounds)) return false;
+        var origin = new Point { X = bounds.Left, Y = bounds.Top };
+        if (!ScreenToClient(parent, ref origin)) return false;
+        int width = bounds.Right - bounds.Left, height = bounds.Bottom - bounds.Top;
+        return width >= 198 && height >= 198 && origin.X >= 0 && origin.Y > client.Bottom / 3 &&
+            origin.X + width <= client.Right && origin.Y + height <= client.Bottom &&
+            width < client.Right * 0.65 && height < client.Bottom * 0.65;
     }
 
     public static void PressKeys(IntPtr window, params int[] keys)

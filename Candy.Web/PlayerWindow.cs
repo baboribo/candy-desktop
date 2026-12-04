@@ -275,7 +275,9 @@ internal sealed partial class PlayerWindow : Form
 
     private void ReloadForAccountChange()
     {
-        if (!AtMusic || string.IsNullOrEmpty(selectedId) || stopping) return;
+        // A gated watch page can leave the primary controller on first-party consent or
+        // account pages. Successful profile changes should retry that native selection too.
+        if (stopping || !PlayerProtocol.IsVideoId(selectedId)) return;
         bool play = pendingTransport == "play" || (pendingTransport == null && (awaitingStart || lastState?.Playing == true));
         pendingTransport = play ? "play" : "pause";
         pendingSeek = lastState?.Position > 0 ? lastState.Position : null;
@@ -369,7 +371,7 @@ internal sealed partial class PlayerWindow : Form
         waitingSince = DateTime.UtcNow;
     }
 
-    private sealed record MediaProbe(bool Controller, int ReadyState, int PlayerState, int MediaError, bool ServiceError);
+    private sealed record MediaProbe(bool Controller, int ReadyState, int PlayerState, int MediaError, bool ServiceError, string? Playability);
 
     private async Task SendDiagnosticAsync()
     {
@@ -392,9 +394,14 @@ internal sealed partial class PlayerWindow : Form
         }
         string media = probe?.ReadyState switch { 0 => "Empty", 1 => "Metadata", 2 => "Current", 3 => "Future", 4 => "Enough", _ => "None" };
         int state = probe?.PlayerState is -1 or 0 or 1 or 2 or 3 or 5 ? probe.PlayerState : -2;
+        string playability = probe?.Playability switch
+        {
+            "OK" or "LoginRequired" or "AgeCheckRequired" or "Unplayable" or "Error" or "Other" => probe.Playability,
+            _ => "Unknown"
+        };
         // Allowlisted statuses only. Page URLs, search terms, metadata and error text are never included.
         string summary = $"surface={surface};navigation={navigationPhase};http={httpStatus};bridge={(probe == null ? "Absent" : "Ready")}"
-                         + $";controller={probe?.Controller == true};media={media};playerState={state};mediaError={Math.Clamp(probe?.MediaError ?? 0, 0, 4)};serviceError={probe?.ServiceError == true}";
+                         + $";controller={probe?.Controller == true};media={media};playerState={state};mediaError={Math.Clamp(probe?.MediaError ?? 0, 0, 4)};serviceError={probe?.ServiceError == true};playability={playability}";
         outgoing.Writer.TryWrite(new("diagnostic", Message: summary));
     }
 

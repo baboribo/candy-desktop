@@ -51,7 +51,11 @@ public partial class TransportBar : CompositeDrawable
             Children = [source, time, favourite, repeat]
         };
         controls = new Container { Size = new Vector2(183, 105), Anchor = Anchor.CentreRight, Origin = Anchor.CentreRight, X = -22 };
-        service = command(FontAwesome.Solid.Expand, "Candy 안에서 YouTube Music 재생 화면 보기", session.ShowPlayer, 90, 7);
+        service = command(FontAwesome.Solid.Expand, "Candy 안에서 YouTube Music 재생 화면 보기", () =>
+        {
+            navigate(Page.Service);
+            session.ShowPlayer();
+        }, 90, 7);
         mute = command(FontAwesome.Solid.VolumeUp, "음소거", toggleMute, 0, 61);
         volume = new VolumeSlider(session)
         {

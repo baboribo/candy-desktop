@@ -19,7 +19,9 @@ internal static class PlayerPage
           };
           const visibleError = () => {
             const node = document.querySelector('yt-player-error-message-renderer #reason, .ytp-error-content-wrap .ytp-error-content');
-            return node && node.getClientRects().length ? node.textContent.trim().slice(0, 300) : null;
+            if (!node || !node.getClientRects().length || node.checkVisibility?.({ visibilityProperty:true, opacityProperty:true }) === false)
+              return null;
+            return node.textContent.trim().slice(0, 300) || null;
           };
           const serviceError = player => {
             const visible = visibleError();
@@ -35,8 +37,12 @@ internal static class PlayerPage
             const player = controller();
             const video = media();
             const status = call(player, 'getPlayerResponse')?.playabilityStatus?.status;
+            const playability = !status ? 'Unknown' : ({
+              OK:'OK', LOGIN_REQUIRED:'LoginRequired', AGE_CHECK_REQUIRED:'AgeCheckRequired',
+              UNPLAYABLE:'Unplayable', ERROR:'Error'
+            }[status] || 'Other');
             return {
-              controller: typeof player?.playVideo === 'function',
+              playability, controller: typeof player?.playVideo === 'function',
               readyState: video?.readyState ?? -1,
               playerState: call(player, 'getPlayerState') ?? -2,
               mediaError: video?.error?.code || 0,

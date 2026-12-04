@@ -43,19 +43,23 @@ internal sealed partial class PlayerWindow
             return;
         }
         int generation = ++accountGeneration;
-        // The active official page is authoritative, even when its signed-in flag is still unknown.
-        // An idle app checks the saved profile on an independent hidden page without interrupting music.
+        // During startup the current track may not have loaded its account configuration yet.
+        // In that case check the saved profile on a separate controller while playback continues.
         var available = view.CoreWebView2;
         if (MusicAccountPage.IsMusic(available.Source))
         {
             var account = await MusicAccountPage.ReadAsync(available);
-            if (generation == accountGeneration) PublishAccount(account, true);
-            return;
+            if (generation != accountGeneration || stopping) return;
+            if (account.Status != "unknown")
+            {
+                PublishAccount(account, true);
+                return;
+            }
         }
 
+        PublishAccount(PlayerAccount.Unknown, true);
         var surface = await EnsureAccountViewAsync();
         if (generation != accountGeneration || stopping) return;
-        PublishAccount(PlayerAccount.Unknown, true);
         surface.CoreWebView2.Navigate(MusicAddress.Home);
     }
 
