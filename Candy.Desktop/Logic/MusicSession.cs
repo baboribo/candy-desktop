@@ -27,7 +27,10 @@ public sealed class MusicSession : IDisposable
     private CancellationTokenSource? searchRequest;
     private volatile bool disposed;
     private bool webActive, ended, dirty, volumePending, reportSaveError = true;
-    private string? requestedVideo;
+    private bool? desiredOnlinePlayback;
+    private bool panelRequested;
+    private string? accountLikesRequest;
+    private PlayerViewport viewport = new(0, 0, 0, 0, false);
     private double storedPosition, remoteDuration, lastSnapshot, resumeAt, lastSave, lastEdit, lastVolume;
     private long sequence;
     private int generation;
@@ -44,7 +47,15 @@ public sealed class MusicSession : IDisposable
     public bool Shuffle { get; private set; }
     public bool Repeat { get; private set; }
     public bool OnlineAvailable => OperatingSystem.IsWindows();
+    public bool OnlinePlaybackActive => webActive;
+    public nint ParentWindow { set => web.ParentWindow = value; }
+    public PlayerAccount Account { get; private set; } = PlayerAccount.Unknown;
+    public IReadOnlyList<Song> AccountLikedSongs { get; private set; } = [];
+    public string AccountLikesStatus { get; private set; } = "idle";
+    public bool AccountLikesTruncated { get; private set; }
+    public event Action<bool>? PlayerPanelRequested;
     public string Message { get; private set; } = "";
+    public string? PlaybackError { get; private set; }
     public string Query { get; private set; } = "";
     public double Volume { get; private set; } = 0.75;
     public double Duration => track is { Length: > 0 } ? track.Length / 1000 :
@@ -62,14 +73,19 @@ public sealed class MusicSession : IDisposable
     public event Action? Changed;
     private double Now => clock.Elapsed.TotalSeconds;
 
-    public MusicSession(ITrackStore tracks, Action<Action> schedule, string stateDirectory)
+    public MusicSession(ITrackStore tracks, Action<Action> schedule, string stateDirectory, nint parentWindow = 0)
     {
         this.tracks = tracks;
         this.schedule = schedule;
         shelf = new ShelfStore(stateDirectory);
+        web.ParentWindow = parentWindow;
         web.StateChanged += OnWebSnapshot;
         web.Failed += OnWebFailure;
         web.Notice += OnWebNotice;
+        web.PlaybackErrorReceived += OnPlaybackError;
+        web.PanelRequested += OnPanelRequest;
+        web.AccountChanged += OnAccountChanged;
+        web.LikedSongsReceived += OnLikedSongsReceived;
         ShelfState? state = null;
         try { state = shelf.Load(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
@@ -143,7 +159,7 @@ public sealed class MusicSession : IDisposable
         generation++;
         webActive = false;
         ReleaseTrack();
-        requestedVideo = null;
+        desiredOnlinePlayback = null;
         resumeAt = 0;
         ended = false;
         IsPlaying = false;
@@ -151,14 +167,15 @@ public sealed class MusicSession : IDisposable
         storedPosition = Math.Max(0, position);
         remoteDuration = 0;
         Message = "";
+        PlaybackError = null;
         Busy = false;
 
         if (stopWeb) WebCommand(web.StopAsync, reportError: false);
         if (song.IsOnline)
         {
-            if (!OnlineAvailable) { RefreshQueue(); Report("YouTube Music 재생은 Windows에서 사용할 수 있습니다."); return; }
+            if (!OnlineAvailable) { FailPlayback("YouTube Music 재생은 Windows에서 사용할 수 있습니다."); return; }
             webActive = true;
-            requestedVideo = song.Id;
+            desiredOnlinePlayback = true;
             resumeAt = position;
             Busy = true;
             WebCommand(() => web.SetVolumeAsync(Volume), reportError: false);
@@ -193,26 +210,29 @@ public sealed class MusicSession : IDisposable
             Start(Current, ended ? 0 : storedPosition, false);
             return;
         }
-        if (Busy)
-        {
-            if (webActive) WebCommand(web.ShowAsync);
-            return;
-        }
         if (track != null)
         {
             if (IsPlaying) track.Stop(); else track.Start();
+            IsPlaying = !IsPlaying;
         }
         else if (webActive)
         {
-            storedPosition = Position;
-            lastSnapshot = Now;
-            WebCommand(IsPlaying ? web.PauseAsync : web.PlayAsync);
+            // A second click while the first play is loading cancels it. Only the
+            // engine's next snapshot can confirm that the media clock actually started.
+            bool play = !(desiredOnlinePlayback ?? IsPlaying);
+            desiredOnlinePlayback = play;
+            Busy = play && !IsPlaying;
+            WebCommand(play ? web.PlayAsync : web.PauseAsync);
         }
-        IsPlaying = !IsPlaying;
         Notify(save: true);
     }
 
     public void Next() => Advance(false);
+
+    public void RetryPlayback()
+    {
+        if (Current != null) Start(Current, ended ? 0 : Position, false);
+    }
 
     private void NaturalEnd()
     {
@@ -380,46 +400,120 @@ public sealed class MusicSession : IDisposable
             {
                 if (token.IsCancellationRequested) return;
                 Searching = false;
-                Report(playlistId != null ? "재생목록을 불러올 수 없습니다. YouTube Music에서 열어 주세요." :
-                    "온라인 검색에 연결할 수 없습니다. YouTube Music에서 검색하거나 곡 링크를 붙여넣으세요.");
+                Report(playlistId != null ? "재생목록을 불러올 수 없습니다. 연결을 확인한 뒤 다시 시도해 주세요." :
+                    "온라인 검색에 연결할 수 없습니다. 다시 검색하거나 곡 링크를 붙여넣으세요.");
             });
         }
     }
 
-    public void SearchOnWeb(string query)
+    public void SetPlayerViewport(int x, int y, int width, int height, bool visible, bool mediaOnly = false)
     {
-        if (!OnlineAvailable) { Report("YouTube Music 창은 Windows에서 사용할 수 있습니다."); return; }
-        generation++;
-        if (track != null)
-        {
-            storedPosition = Position;
-            ReleaseTrack();
-        }
-        IsPlaying = false;
-        Busy = false;
-        ended = false;
-        requestedVideo = null;
-        webActive = true;
-        resumeAt = 0;
-        Message = "";
-        WebCommand(() => web.SetVolumeAsync(Volume), reportError: false);
-        WebCommand(() => web.OpenSearchAsync(query.Trim()));
-        Notify(save: true);
+        width = Math.Max(0, width);
+        height = Math.Max(0, height);
+        visible &= width != 0 && height != 0;
+        if (viewport.X == x && viewport.Y == y && viewport.Width == width && viewport.Height == height && viewport.Visible == visible && viewport.MediaOnly == mediaOnly) return;
+        viewport = new PlayerViewport(x, y, width, height, visible, mediaOnly);
+        WebCommand(() => web.SetViewportAsync(viewport), reportError: false);
     }
 
-    public void OpenWebPlayer()
+    public void ClosePlayerPanel()
     {
-        if (webActive) WebCommand(web.ShowAsync);
-        else if (Current is { IsOnline: true } song) Start(song, Position, false);
-        else SearchOnWeb(Query);
+        panelRequested = false;
+        SetPlayerViewport(viewport.X, viewport.Y, viewport.Width, viewport.Height, false);
+        WebCommand(web.CancelSignInAsync, reportError: false);
+        WebCommand(web.HideAsync, reportError: false);
+    }
+
+    public void SignIn()
+    {
+        ClearAccountLikes();
+        Notify();
+        RunPanelCommand(web.SignInAsync);
+    }
+
+    public void SignOut()
+    {
+        ClearAccountLikes();
+        Notify();
+        RunPanelCommand(web.SignOutAsync);
+    }
+
+    public void ShowPlayer() => RunPanelCommand(web.ShowAsync);
+    public void RefreshAccount()
+    {
+        if (OnlineAvailable) RunPanelCommand(web.RefreshAccountAsync);
+    }
+
+    public async void RefreshAccountLikes()
+    {
+        if (!Account.IsSignedIn || !OnlineAvailable || accountLikesRequest != null) return;
+        string requestId = Guid.NewGuid().ToString("N");
+        accountLikesRequest = requestId;
+        AccountLikesStatus = "loading";
+        Notify();
+        try { await web.RequestLikedSongsAsync(requestId).ConfigureAwait(false); }
+        catch (Exception)
+        {
+            Post(() =>
+            {
+                if (accountLikesRequest != requestId) return;
+                ClearAccountLikes("unavailable");
+                Notify();
+            });
+        }
+    }
+
+    private void OnLikedSongsReceived(LikedSongsResult result) => Post(() =>
+    {
+        if (accountLikesRequest != result.RequestId || !Account.IsSignedIn) return;
+        ClearAccountLikes(result.Status is "ready" or "guest" ? result.Status : "unavailable");
+        if (AccountLikesStatus == "ready")
+        {
+            AccountLikedSongs = (result.Songs ?? []).Where(s => PlayerProtocol.IsVideoId(s.VideoId))
+                .DistinctBy(s => s.VideoId).Take(200).Select(Song.FromOnline).ToArray();
+            AccountLikesTruncated = result.Truncated;
+        }
+        Notify();
+    });
+
+    private void ClearAccountLikes(string status = "idle")
+    {
+        accountLikesRequest = null;
+        AccountLikesStatus = status;
+        AccountLikedSongs = [];
+        AccountLikesTruncated = false;
+    }
+
+    private async void RunPanelCommand(Func<Task> command)
+    {
+        if (!OnlineAvailable) { Report("이 기능은 Windows에서 사용할 수 있습니다."); return; }
+        try { await command().ConfigureAwait(false); }
+        catch (Exception ex) { Post(() => { SetPanelRequested(false); Report(ex.Message); }); }
+    }
+
+    private void OnAccountChanged(PlayerAccount account) => Post(() =>
+    {
+        if (Account == account) return;
+        Account = account;
+        ClearAccountLikes(account.Status == "guest" ? "guest" : "idle");
+        Notify();
+    });
+
+    private void OnPanelRequest(bool show) => Post(() => SetPanelRequested(show));
+
+    private void SetPanelRequested(bool show)
+    {
+        if (panelRequested == show) return;
+        panelRequested = show;
+        PlayerPanelRequested?.Invoke(show);
     }
 
     private void OnWebSnapshot(PlayerSnapshot snapshot) => Post(() =>
     {
-        if (!webActive) return;
+        if (!webActive || Current == null) return;
         if (string.IsNullOrEmpty(snapshot.VideoId))
         {
-            if (IsPlaying && requestedVideo == null)
+            if (IsPlaying)
             {
                 storedPosition = Position;
                 IsPlaying = false;
@@ -427,19 +521,14 @@ public sealed class MusicSession : IDisposable
             }
             return;
         }
-        if (requestedVideo != null && snapshot.VideoId != requestedVideo) return;
-        bool first = requestedVideo != null || Current?.Id != snapshot.VideoId;
-        bool changed = first || Busy || IsPlaying != snapshot.Playing;
-        if (first)
-        {
-            if (Current != null && Current.Id != snapshot.VideoId && history.Any(s => s.Id == Current.Id)) AppendPrevious(Current);
-            if (Current?.Id != snapshot.VideoId)
-                Current = new Song(snapshot.VideoId, snapshot.Title, snapshot.Artist, "YouTube Music", 0, $"https://i.ytimg.com/vi/{snapshot.VideoId}/mqdefault.jpg");
-            requestedVideo = null;
-            ended = false;
-        }
-
-        var song = Current!;
+        // Candy owns selection and queue order. A retiring document can still produce
+        // snapshots during navigation; it must never replace the selected track.
+        if (Current.Id != snapshot.VideoId) return;
+        if (desiredOnlinePlayback == snapshot.Playing || snapshot.Ended || !string.IsNullOrEmpty(snapshot.Error))
+            desiredOnlinePlayback = null;
+        bool waiting = desiredOnlinePlayback == true && !snapshot.Playing;
+        bool changed = Busy != waiting || IsPlaying != snapshot.Playing;
+        var song = Current;
         var updated = song with {
             Title = string.IsNullOrWhiteSpace(snapshot.Title) ? song.Title : snapshot.Title,
             Artist = string.IsNullOrWhiteSpace(snapshot.Artist) ? song.Artist : snapshot.Artist,
@@ -458,15 +547,20 @@ public sealed class MusicSession : IDisposable
         storedPosition = FinitePositive(snapshot.Position) ? snapshot.Position : 0;
         lastSnapshot = Now;
         IsPlaying = snapshot.Playing;
-        Busy = false;
+        Busy = waiting;
         if (snapshot.Error is { Length: > 0 } error)
         {
-            if (Message != error) { Report(error); return; }
+            if (PlaybackError != error) { PlaybackError = error; Report(error); return; }
         }
-        else if (IsPlaying && Message.Length > 0) { Message = ""; changed = true; }
+        else if (IsPlaying && PlaybackError != null)
+        {
+            if (Message == PlaybackError) Message = "";
+            PlaybackError = null;
+            changed = true;
+        }
 
         if (IsPlaying && history.FirstOrDefault()?.Id != updated.Id) { AddToHistory(updated); changed = true; }
-        if (resumeAt > 0 && remoteDuration > 0)
+        if (resumeAt > 0 && FinitePositive(snapshot.Duration))
         {
             var target = Math.Min(resumeAt, remoteDuration);
             resumeAt = 0;
@@ -491,14 +585,26 @@ public sealed class MusicSession : IDisposable
         if (history.Count > 200) history.RemoveAt(history.Count - 1);
     }
 
-    private void OnWebNotice(string message) => Post(() =>
+    private void OnWebNotice(string message) => Post(() => Report(message));
+
+    private void OnPlaybackError(string videoId, string message) => Post(() =>
     {
-        if (!webActive) return;
-        Busy = false;
+        if (!webActive || Current?.Id != videoId) return;
+        desiredOnlinePlayback = null;
+        storedPosition = Position;
+        Busy = IsPlaying = false;
+        PlaybackError = message;
         Report(message);
     });
 
-    private void OnWebFailure(string error) => Post(() => { if (webActive) FailPlayback(error); });
+    private void OnWebFailure(string error) => Post(() =>
+    {
+        SetPanelRequested(false);
+        Account = PlayerAccount.Unknown;
+        ClearAccountLikes();
+        if (webActive) FailPlayback(error);
+        else Report(error);
+    });
 
     private async void WebCommand(Func<Task> command, bool reportError = true)
     {
@@ -514,7 +620,8 @@ public sealed class MusicSession : IDisposable
     {
         storedPosition = Position;
         IsPlaying = Busy = webActive = false;
-        requestedVideo = null;
+        desiredOnlinePlayback = null;
+        PlaybackError = error;
         ReleaseTrack();
         RefreshQueue();
         Report(error);
@@ -576,11 +683,16 @@ public sealed class MusicSession : IDisposable
         if (disposed) return;
         disposed = true;
         Changed = null;
+        PlayerPanelRequested = null;
         searchRequest?.Cancel();
         searchRequest?.Dispose();
         web.StateChanged -= OnWebSnapshot;
         web.Failed -= OnWebFailure;
         web.Notice -= OnWebNotice;
+        web.PlaybackErrorReceived -= OnPlaybackError;
+        web.PanelRequested -= OnPanelRequest;
+        web.AccountChanged -= OnAccountChanged;
+        web.LikedSongsReceived -= OnLikedSongsReceived;
         Save();
         ReleaseTrack();
         web.Dispose();

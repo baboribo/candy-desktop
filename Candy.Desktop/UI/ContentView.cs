@@ -16,7 +16,7 @@ using osuTK;
 
 namespace Candy.Desktop.UI;
 
-public enum Page { Discover, Search, Saved, History, Queue, Lyrics, Playlists }
+public enum Page { Discover, Search, Saved, History, Queue, Lyrics, Playlists, Account, Service, AccountLikes }
 
 public partial class ContentView : CompositeDrawable
 {
@@ -45,7 +45,7 @@ public partial class ContentView : CompositeDrawable
     private string? renderedState;
     private SearchInput? search;
     private string shownQuery = "";
-    private ContentButton? webSearch;
+    private bool checkedAccountLikes;
     private TextureStore textures = null!;
     private ContentHero? hero;
     private readonly OsuScrollContainer scroll = new() { RelativeSizeAxes = Axes.Both, ScrollbarOverlapsContent = true };
@@ -98,6 +98,7 @@ public partial class ContentView : CompositeDrawable
             Page.Search => "음악 검색",
             Page.Queue => "재생 대기열",
             Page.Saved => "좋아요 표시한 곡",
+            Page.AccountLikes => "YouTube Music 좋아요",
             _ => "최근 재생"
         };
         var heading = Look.Text(title, 30, "#FFF7FC", true);
@@ -166,6 +167,7 @@ public partial class ContentView : CompositeDrawable
         base.LoadComplete();
         body.Add(results);
         session.Changed += onSessionChanged;
+        if (page == Page.AccountLikes && !session.Account.IsSignedIn) session.RefreshAccount();
         refresh();
         body.FadeInFromZero(260, Easing.OutQuint);
         body.MoveToX(36).MoveToX(0, 400, Easing.OutQuint);
@@ -265,15 +267,30 @@ public partial class ContentView : CompositeDrawable
     private void refresh()
     {
         if (!IsAlive || !IsLoaded) return;
+        if (page == Page.AccountLikes)
+        {
+            if (!session.Account.IsSignedIn) checkedAccountLikes = false;
+            else if (!checkedAccountLikes)
+            {
+                checkedAccountLikes = true;
+                session.RefreshAccountLikes();
+            }
+        }
         var songs = page switch
         {
             Page.Discover => session.Catalog,
             Page.Search => session.Results,
             Page.Saved => session.Saved,
             Page.History => session.History,
+            Page.AccountLikes => session.AccountLikedSongs,
             _ => session.Queue,
         };
-        string state = page == Page.Search ? $"{session.Query}|{session.Searching}|{session.Message}" : string.Empty;
+        string state = page switch
+        {
+            Page.Search => $"{session.Query}|{session.Searching}|{session.Message}",
+            Page.AccountLikes => $"{session.Account.Status}|{session.AccountLikesStatus}|{session.AccountLikesTruncated}",
+            _ => string.Empty
+        };
         string? lastId = selectedSong()?.Id;
         bool followingCurrent = selectedIndex < 0 || lastId == observedCurrent;
         bool hadCurrent = observedCurrent != null;
@@ -283,7 +300,6 @@ public partial class ContentView : CompositeDrawable
             renderedSongs = songs.ToArray();
             results.Clear();
             rows.Clear();
-            webSearch = null;
             string group;
             if (page == Page.Discover)
             {
@@ -296,14 +312,27 @@ public partial class ContentView : CompositeDrawable
             }
             else
             {
-                if (page == Page.Search && !string.IsNullOrWhiteSpace(session.Query))
+                ContentButton? action = null;
+                if (page == Page.Search && !session.Searching && !string.IsNullOrWhiteSpace(session.Query))
                 {
                     string query = session.Query;
-                    webSearch = new ContentButton("YouTube Music에서 열기", FontAwesome.Solid.ExternalLinkAlt, () => session.SearchOnWeb(query), false)
-                    { Size = new Vector2(185, 28), Anchor = Anchor.CentreRight, Origin = Anchor.CentreRight };
+                    action = sectionAction("다시 검색", () => session.Search(query));
                 }
-                group = page switch { Page.Queue => "다음 재생", Page.Search => "검색 결과", _ => "트랙 리스트" };
-                if (renderedSongs.Count > 0 || webSearch != null) results.Add(sectionTitle(group, renderedSongs.Count, webSearch));
+                if (page == Page.AccountLikes && session.Account.IsSignedIn && session.AccountLikesStatus is not ("loading" or "guest"))
+                {
+                    action = sectionAction("새로고침", session.RefreshAccountLikes);
+                }
+                group = page switch
+                {
+                    Page.Queue => "다음 재생",
+                    Page.Search => "검색 결과",
+                    Page.AccountLikes => "좋아요 표시한 음악",
+                    _ => "트랙 리스트"
+                };
+                if (renderedSongs.Count > 0 || action != null) results.Add(sectionTitle(group, renderedSongs.Count, action));
+                if (page == Page.AccountLikes && session.AccountLikesTruncated)
+                    results.Add(Look.Text($"목록에서 처음 {renderedSongs.Count}곡을 표시합니다.", 16, Look.Muted)
+                        .With(text => text.Margin = new MarginPadding { Left = 16, Vertical = 8 }));
             }
             if (renderedSongs.Count > 0) addRows(renderedSongs, group);
             else results.Add(emptyState());
@@ -324,6 +353,10 @@ public partial class ContentView : CompositeDrawable
         if (selectedIndex < 0 && rows.Count > 0) selectedIndex = 0;
         select(selectedIndex);
     }
+
+    private static ContentButton sectionAction(string label, Action action) =>
+        new(label, FontAwesome.Solid.SyncAlt, action, false)
+        { Size = new Vector2(106, 28), Anchor = Anchor.CentreRight, Origin = Anchor.CentreRight };
 
     private void addRows(IReadOnlyList<Song> songs, string group)
     {
@@ -363,6 +396,13 @@ public partial class ContentView : CompositeDrawable
             Page.Saved => (FontAwesome.Regular.Heart, "아직 좋아요 표시한 곡이 없어요", "트랙 옆의 하트를 누르면 여기에 모입니다."),
             Page.History => (FontAwesome.Regular.Clock, "최근 재생한 곡이 없어요", "음악을 재생하면 여기에서 다시 찾을 수 있습니다."),
             Page.Queue => (FontAwesome.Solid.ListUl, "대기열이 비어 있어요", "트랙 옆의 + 버튼으로 다음에 들을 곡을 추가하세요."),
+            Page.AccountLikes when !session.Account.IsSignedIn || session.AccountLikesStatus == "guest" =>
+                (FontAwesome.Solid.UserCircle, "계정을 연결해 주세요", "YouTube Music 계정으로 로그인하면 좋아요 표시한 음악을 들을 수 있어요."),
+            Page.AccountLikes when session.AccountLikesStatus == "unavailable" =>
+                (FontAwesome.Solid.SyncAlt, "목록을 불러올 수 없어요", "연결 상태를 확인하고 새로고침을 눌러 주세요."),
+            Page.AccountLikes when session.AccountLikesStatus == "ready" =>
+                (FontAwesome.Regular.Heart, "아직 좋아요 표시한 음악이 없어요", "YouTube Music에서 좋아요를 누른 음악이 여기에 표시됩니다."),
+            Page.AccountLikes => (FontAwesome.Solid.SyncAlt, "좋아요 표시한 음악을 불러오는 중…", "YouTube Music 계정의 목록을 확인하고 있습니다."),
             Page.Search when session.Searching => (FontAwesome.Solid.Search, "검색 중…", "YouTube Music에서 곡을 찾고 있습니다."),
             Page.Search when string.IsNullOrWhiteSpace(session.Query) => (FontAwesome.Solid.Search, "어떤 곡을 듣고 싶으세요?", "곡이나 아티스트를 입력하고 Enter를 누르세요."),
             _ => (FontAwesome.Solid.Search, "검색 결과가 없어요", string.IsNullOrWhiteSpace(session.Message) ? "다른 검색어나 YouTube Music 링크를 입력해 보세요." : session.Message),
@@ -399,6 +439,14 @@ public partial class ContentView : CompositeDrawable
                 Anchor = Anchor.TopCentre,
                 Origin = Anchor.TopCentre,
                 Size = new Vector2(154, 38),
+                Margin = new MarginPadding { Top = 8 }
+            });
+        }
+        if (page == Page.AccountLikes && (!session.Account.IsSignedIn || session.AccountLikesStatus == "guest"))
+        {
+            flow.Add(new ContentButton("계정 열기", FontAwesome.Solid.UserCircle, () => navigate(Page.Account), true)
+            {
+                Anchor = Anchor.TopCentre, Origin = Anchor.TopCentre, Size = new Vector2(138, 38),
                 Margin = new MarginPadding { Top = 8 }
             });
         }

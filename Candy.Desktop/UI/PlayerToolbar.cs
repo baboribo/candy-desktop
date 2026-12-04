@@ -33,7 +33,7 @@ internal partial class PlayerToolbar(Action<Page> navigate, Action goBack, Actio
 
         Destination page(Page page, string name, string description, IconUsage icon, float width, bool label = false)
         {
-            Destination button = page is Page.Queue or Page.Lyrics
+            Destination button = page is Page.Queue or Page.Lyrics or Page.Account
                 ? new RightDestination(name, description, () => navigate(page), width)
                 : new Destination(name, description, () => navigate(page), width,
                     page == Page.Search ? GlobalAction.Search : null);
@@ -52,6 +52,7 @@ internal partial class PlayerToolbar(Action<Page> navigate, Action goBack, Actio
             page(Page.Search, "음악 검색", "YouTube Music에서 검색", FontAwesome.Solid.Search, 118, true),
             page(Page.Queue, "재생 대기열", "다음에 재생할 곡", FontAwesome.Solid.ListOl, HEIGHT),
             page(Page.Lyrics, "가사", "현재 곡의 동기화 가사", FontAwesome.Solid.MicrophoneAlt, HEIGHT),
+            page(Page.Account, "로그인", "YouTube Music 계정 · Ctrl+Shift+A", FontAwesome.Solid.UserCircle, 108, true),
             new Container
             {
                 Width = HEIGHT + 8, RelativeSizeAxes = Axes.Y,
@@ -68,16 +69,23 @@ internal partial class PlayerToolbar(Action<Page> navigate, Action goBack, Actio
 
     public void SetPage(Page page, bool canGoBack, bool canGoForward)
     {
-        foreach (var (target, button) in pages) button.Active = target == page;
+        foreach (var (target, button) in pages) button.Active = target == page || (target == Page.Account && page == Page.AccountLikes);
         back.Enabled.Value = canGoBack;
         forward.Enabled.Value = canGoForward;
         back.FadeTo(canGoBack ? 1 : .3f, 150);
         forward.FadeTo(canGoForward ? 1 : .3f, 150);
     }
 
+    public void SetAccount(bool signedIn)
+    {
+        if (pages.TryGetValue(Page.Account, out var account))
+            account.SetLabel(signedIn ? "내 계정" : "로그인");
+    }
+
     private partial class Destination : ToolbarButton
     {
         private readonly Box state;
+        private OsuSpriteText? label;
         public bool Active { set => state.FadeTo(value ? 1 : 0, 200, Easing.OutQuint); }
 
         public Destination(string name, string description, Action action, float width = HEIGHT,
@@ -104,10 +112,16 @@ internal partial class PlayerToolbar(Action<Page> navigate, Action goBack, Actio
         public void AddLabel(string text)
         {
             Flow.Spacing = new Vector2(7, 0);
-            Flow.Add(new OsuSpriteText
+            Flow.Add(label = new OsuSpriteText
             {
                 Anchor = Anchor.CentreLeft, Origin = Anchor.CentreLeft, Text = text, Font = OsuFont.Style.Body
             });
+        }
+
+        public void SetLabel(string text)
+        {
+            TooltipMain = text;
+            if (label != null) label.Text = text;
         }
     }
 

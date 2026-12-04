@@ -39,7 +39,9 @@ internal static class Program
             using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1,
                 PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
             var playerType = Assembly.Load("Candy.Web").GetType("Candy.Web.PlayerWindow", throwOnError: true)!;
-            using var form = (Form)Activator.CreateInstance(playerType, pipeName)!;
+            using var host = new Form { Text = "Candy test host", ClientSize = new Size(980, 620) };
+            host.Show();
+            using var form = (Form)Activator.CreateInstance(playerType, pipeName, host.Handle)!;
             var browser = FindBrowser(form) ?? throw new InvalidOperationException();
             browser.CoreWebView2InitializationCompleted += (_, args) =>
             {
@@ -49,10 +51,10 @@ internal static class Program
 
             form.Shown += async (_, _) =>
             {
-                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(75));
                 try
                 {
-                    await VerifyTransport(pipe, browser, deadline.Token);
+                    await VerifyTransport(pipe, browser, host, form, deadline.Token);
                     exitCode = 0;
                 }
                 catch (Exception ex)
@@ -74,7 +76,7 @@ internal static class Program
             catch (UnauthorizedAccessException) { }
         }
         if (exitCode == 0)
-            Console.WriteLine("Packaged WebView2 fixture passed: the real media clock advanced, paused, sought and resumed via Candy IPC.");
+            Console.WriteLine("The real embedded media clock progressed while hidden, paused, sought, and resumed through Candy controls.");
         else
             Console.Error.WriteLine($"Packaged WebView2 fixture failed during {stage}.");
         return exitCode;
@@ -127,7 +129,7 @@ internal static class Program
         Console.Error.WriteLine($"Fixture media {json}.");
     }
 
-    private static async Task VerifyTransport(NamedPipeServerStream pipe, WebView2 browser, CancellationToken token)
+    private static async Task VerifyTransport(NamedPipeServerStream pipe, WebView2 browser, Form parent, Form engine, CancellationToken token)
     {
         stage = "WebView2 readiness";
         await pipe.WaitForConnectionAsync(token);
@@ -135,8 +137,28 @@ internal static class Program
         using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
         async Task<PlayerMessage?> Read() =>
             JsonSerializer.Deserialize<PlayerMessage>(await reader.ReadLineAsync(token) ?? throw new EndOfStreamException(), PlayerProtocol.Json);
-        async Task Command(string action, string? text = null, double value = 0) =>
-            await writer.WriteLineAsync(JsonSerializer.Serialize(new PlayerCommand(action, text, value), PlayerProtocol.Json).AsMemory(), token);
+        async Task Command(string action, string? text = null, double value = 0, PlayerViewport? viewport = null) =>
+            await writer.WriteLineAsync(JsonSerializer.Serialize(new PlayerCommand(action, text, value, viewport), PlayerProtocol.Json).AsMemory(), token);
+        async Task WaitForViewport(PlayerViewport area)
+        {
+            await Command("viewport", viewport: area);
+            while (CandyWindowProbe.IsWindowVisible(engine.Handle) != area.Visible ||
+                   (area.Visible && !CandyWindowProbe.MatchesBounds(parent.Handle, engine.Handle, area.X, area.Y, area.Width, area.Height)))
+                await Task.Delay(50, token);
+        }
+        async Task WaitForScript(string script)
+        {
+            while (await browser.ExecuteScriptAsync(script).WaitAsync(token) != "true")
+                await Task.Delay(75, token);
+        }
+        async Task VerifyAccount(string flag, string expected)
+        {
+            await browser.ExecuteScriptAsync("window.ytcfg = {get: key => key === 'LOGGED_IN' ? " + flag + " : undefined};").WaitAsync(token);
+            await Command("account");
+            while (await Read() is { } message)
+                if (message is { Type: "account", Account: { } account } && account.Status == expected) return;
+            throw new EndOfStreamException();
+        }
         async Task<PlayerSnapshot> StateWhere(Func<PlayerSnapshot, bool> match)
         {
             while (await Read() is { } message)
@@ -153,11 +175,29 @@ internal static class Program
         }
 
         if ((await Read())?.Type != "ready") throw new InvalidOperationException();
-        stage = "initial media clock";
+        stage = "child window ownership";
+        if (CandyWindowProbe.FindChild(parent.Handle, (uint)Environment.ProcessId) != engine.Handle ||
+            CandyWindowProbe.IsWindowVisible(engine.Handle)) throw new InvalidOperationException();
+
+        stage = "background media clock";
         await Command("volume", value: 0);
         await Command("open", trackId);
         var first = await StateWhere(s => s.Playing && Math.Abs(s.Duration - 15) < .1);
         await StateWhere(s => s.Playing && s.Position >= first.Position + .5);
+
+        if (CandyWindowProbe.IsWindowVisible(engine.Handle)) throw new InvalidOperationException("Track selection exposed the provider surface.");
+
+        stage = "inline viewport";
+        await WaitForViewport(new PlayerViewport(20, 55, 640, 320, true, MediaOnly: true));
+        await WaitForScript("""
+            (() => {
+              const r = document.querySelector('video[data-candy-media-root]')?.getBoundingClientRect();
+              return !!r && Math.abs(r.width - innerWidth) < 2 && Math.abs(r.height - innerHeight) < 2;
+            })()
+            """);
+        await WaitForViewport(new PlayerViewport(40, 65, 710, 350, true));
+        await WaitForScript("!document.querySelector('[data-candy-media-root]') && document.documentElement.id === 'candy-fixture'");
+        await WaitForViewport(new PlayerViewport(40, 65, 710, 350, false));
 
         stage = "pause";
         await Command("pause");
@@ -169,6 +209,19 @@ internal static class Program
         if (observed is not { Playing: false } || observed.VideoId != trackId ||
             Math.Abs(observed.Position - paused.Position) > .15) throw new InvalidOperationException();
 
+        stage = "same-profile liked songs";
+        await LibraryProbe.VerifyAsync(browser, token);
+
+        stage = "account state";
+        // Isolated official-origin fixtures cover each provider flag without credentials.
+        await VerifyAccount("false", "guest");
+        await VerifyAccount("true", "signed-in");
+        await VerifyAccount("undefined", "unknown");
+
+        stage = "public sign-in route";
+        await PublicSignInProbe.ObserveAsync(engine, () => Command("signin"), token);
+        await Command("cancel-signin");
+
         stage = "seek";
         await Command("seek", value: 8);
         await StateWhere(s => !s.Playing && Math.Abs(s.Position - 8) < .2);
@@ -179,6 +232,8 @@ internal static class Program
         if (!receivedWatch || await browser.ExecuteScriptAsync("document.documentElement.id === 'candy-fixture'").WaitAsync(token) != "true")
             throw new InvalidOperationException();
         stage = "decoded frames";
+        await WaitForViewport(new PlayerViewport(20, 55, 640, 320, true));
+        await StateWhere(s => s.Playing && s.Position > 9);
         string frames = await browser.ExecuteScriptAsync("document.querySelector('video').getVideoPlaybackQuality().totalVideoFrames").WaitAsync(token);
         if (!int.TryParse(frames, out int count) || count < 2) throw new InvalidOperationException();
     }

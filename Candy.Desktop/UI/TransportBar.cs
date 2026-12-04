@@ -6,6 +6,7 @@ using osu.Framework.Graphics.Shapes;
 using osu.Framework.Graphics.Sprites;
 using osu.Framework.Input.Events;
 using osu.Framework.Localisation;
+using osu.Game.Graphics.Containers;
 using osu.Game.Graphics.UserInterface;
 using osu.Game.Overlays;
 using osuTK;
@@ -19,8 +20,14 @@ public partial class TransportBar : CompositeDrawable
     private readonly MusicSession session;
     private readonly SpriteText source = Look.Text("", 16, Look.Muted, true);
     private readonly SpriteText time = Look.Text("", 26, Look.Light, true);
-    private readonly IconButton favourite, repeat, mute, web;
+    private readonly IconButton favourite, repeat, mute, service;
+    private readonly Container metadata, controls, media, failure;
+    private readonly SpriteText errorDetail = Look.Text("", 16, Look.Light);
+    private readonly NowPlayingOverlay nowPlaying;
+    private readonly ContentButton accountAction;
     private readonly VolumeSlider volume;
+
+    public Drawable MediaSlot => media;
     private double previousVolume = .75;
     private int shownPosition = -1, shownLength = -1, shownVolume = -1;
 
@@ -38,27 +45,108 @@ public partial class TransportBar : CompositeDrawable
         }, 25, 90);
         repeat = command(FontAwesome.Solid.RedoAlt, "한 곡 반복", session.ToggleRepeat, 66, 90);
 
-        var right = new Container { Size = new Vector2(183, 105), Anchor = Anchor.CentreRight, Origin = Anchor.CentreRight, X = -22 };
-        web = command(FontAwesome.Solid.ExternalLinkAlt, "YouTube Music 플레이어 열기", session.OpenWebPlayer, 90, 7);
+        metadata = new Container
+        {
+            Anchor = Anchor.CentreLeft, Origin = Anchor.CentreLeft, Size = new Vector2(218, BarHeight),
+            Children = [source, time, favourite, repeat]
+        };
+        controls = new Container { Size = new Vector2(183, 105), Anchor = Anchor.CentreRight, Origin = Anchor.CentreRight, X = -22 };
+        service = command(FontAwesome.Solid.Expand, "Candy 안에서 YouTube Music 재생 화면 보기", session.ShowPlayer, 90, 7);
         mute = command(FontAwesome.Solid.VolumeUp, "음소거", toggleMute, 0, 61);
         volume = new VolumeSlider(session)
         {
             Anchor = Anchor.TopLeft, RelativeSizeAxes = Axes.None, Position = new Vector2(44, 74), Width = 125, Height = 8
         };
-        right.Children =
+        controls.Children =
         [
             command(FontAwesome.Solid.MicrophoneAlt, "가사", () => navigate(Page.Lyrics), 0, 7),
             command(FontAwesome.Solid.ListUl, "재생 대기열", () => navigate(Page.Queue), 45, 7),
-            web, mute, volume
+            service, mute, volume
         ];
 
+        var connecting = Look.Text("YouTube Music 연결 중…", 17, Look.Muted);
+        connecting.Anchor = connecting.Origin = Anchor.Centre;
+        errorDetail.RelativeSizeAxes = Axes.X;
+        errorDetail.AllowMultiline = true;
+        errorDetail.Truncate = false;
+        accountAction = new ContentButton("로그인", FontAwesome.Solid.User, () =>
+        {
+            navigate(Page.Account);
+            if (session.Account.Status != "signed-in") session.SignIn();
+        }, false) { Size = new Vector2(88, 35) };
+        failure = new Container
+        {
+            RelativeSizeAxes = Axes.Both,
+            Alpha = 0,
+            Children =
+            [
+                Look.Fill(Look.Panel),
+                new Container
+                {
+                    RelativeSizeAxes = Axes.Both, Padding = new MarginPadding { Top = 14, Horizontal = 16, Bottom = 58 },
+                    Child = new OsuScrollContainer
+                    {
+                        RelativeSizeAxes = Axes.Both,
+                        Child = new FillFlowContainer
+                        {
+                            RelativeSizeAxes = Axes.X, AutoSizeAxes = Axes.Y, Direction = FillDirection.Vertical,
+                            Spacing = new Vector2(0, 7),
+                            Children = [Look.Text("재생할 수 없어요", 22, Look.Pink, true), errorDetail]
+                        }
+                    }
+                },
+                new FillFlowContainer
+                {
+                    Anchor = Anchor.BottomLeft, Origin = Anchor.BottomLeft, X = 16, Y = -12,
+                    AutoSizeAxes = Axes.Both, Direction = FillDirection.Horizontal, Spacing = new Vector2(8, 0),
+                    Children =
+                    [
+                        new ContentButton("다시 재생", FontAwesome.Solid.RedoAlt, session.RetryPlayback, true) { Size = new Vector2(102, 35) },
+                        accountAction
+                    ]
+                }
+            ]
+        };
+        media = new Container
+        {
+            Anchor = Anchor.CentreLeft, Origin = Anchor.CentreLeft, X = 14,
+            Size = new Vector2(318, 200), Alpha = 0, Masking = true,
+            Children = [Look.Fill("#110F13"), connecting, failure]
+        };
+        nowPlaying = new NowPlayingOverlay(session) { Anchor = Anchor.Centre, Origin = Anchor.Centre };
         InternalChildren =
         [
             Look.Fill("#231E24"),
             new Box { RelativeSizeAxes = Axes.X, Height = 1, Colour = Look.C("#493A48") },
-            source, time, favourite, repeat, right,
-            new NowPlayingOverlay(session) { Anchor = Anchor.Centre, Origin = Anchor.Centre }
+            media, metadata, controls, nowPlaying
         ];
+    }
+
+    public void SetDockLayout(bool active, float pixelsPerUnit)
+    {
+        media.Alpha = active ? 1 : 0;
+        if (active)
+        {
+            // WebView2 receives client pixels. Leave a full 200px for the provider at small window scales.
+            float slotHeight = Math.Max(192, MathF.Ceiling(202 / Math.Max(.25f, pixelsPerUnit)));
+            float slotWidth = Math.Max(slotHeight, Math.Min(DrawWidth * .34f, slotHeight * 16 / 9));
+            media.Size = new Vector2(slotWidth, slotHeight);
+            Height = slotHeight + 24;
+            metadata.Anchor = metadata.Origin = Anchor.CentreRight;
+            metadata.Position = new Vector2(-12, -42);
+            controls.Y = 50;
+            float left = media.X + slotWidth + 12, right = 222;
+            nowPlaying.X = (left - right) / 2;
+            nowPlaying.Scale = new Vector2(Math.Clamp((DrawWidth - left - right) / nowPlaying.Width, .45f, 1));
+        }
+        else
+        {
+            Height = BarHeight;
+            metadata.Anchor = metadata.Origin = Anchor.CentreLeft;
+            metadata.Position = Vector2.Zero;
+            controls.Y = nowPlaying.X = 0;
+            nowPlaying.Scale = Vector2.One;
+        }
     }
 
     private static IconButton command(IconUsage glyph, string tip, Action action, float x, float y) =>
@@ -81,7 +169,10 @@ public partial class TransportBar : CompositeDrawable
         favourite.TooltipText = liked ? "좋아요 취소" : "좋아요";
         repeat.IconColour = Look.C(session.Repeat ? "#FFCC22" : Look.Light);
         repeat.TooltipText = session.Repeat ? "한 곡 반복 끄기" : "한 곡 반복 켜기";
-        web.Alpha = song?.IsOnline == true ? 1 : 0;
+        service.Alpha = song?.IsOnline == true ? 1 : 0;
+        accountAction.UpdateLabel(session.Account.Status == "signed-in" ? "내 계정" : "로그인", FontAwesome.Solid.User);
+        errorDetail.Text = session.PlaybackError ?? "";
+        failure.Alpha = string.IsNullOrWhiteSpace(session.PlaybackError) ? 0 : 1;
     }
 
     private void toggleMute()

@@ -61,7 +61,7 @@ function Measure-PublicPlayback([IO.StreamReader] $Reader, [IO.StreamWriter] $Wr
                 if ($safe) { $diagnostic = $safe }
                 continue
             }
-            if ($message.type -eq 'notice' -and $message.message -ceq 'YouTube Music 창의 재생 버튼을 눌러 주세요.') {
+            if ($message.type -eq 'playback-error' -and $message.message -ceq '이 곡은 Candy 안의 재생 화면에서 한 번 눌러 시작해 주세요.') {
                 $gesture = $true
             }
             if ($message.type -ne 'state') { continue }
@@ -92,26 +92,98 @@ function Measure-PublicPlayback([IO.StreamReader] $Reader, [IO.StreamWriter] $Wr
     return $result
 }
 
-$name = 'CandyMusic-' + [Guid]::NewGuid().ToString('N')
-$pipe = [IO.Pipes.NamedPipeServerStream]::new($name, 'InOut', 1, 'Byte', 'Asynchronous, CurrentUserOnly')
-$helper = Start-Process (Join-Path $player 'web/Candy.Web.exe') -ArgumentList $name -PassThru
-try {
-    $limit = [TimeSpan]::FromSeconds(60)
-    $null = $pipe.WaitForConnectionAsync().WaitAsync($limit).GetAwaiter().GetResult()
-    $reader = [IO.StreamReader]::new($pipe)
-    $greeting = $reader.ReadLineAsync().WaitAsync($limit).GetAwaiter().GetResult() | ConvertFrom-Json
-    if ($greeting.type -ne 'ready') { throw "WebView2 did not initialise. $($greeting.message)" }
-    Write-Output 'The packaged companion created a WebView2 controller.'
-    $writer = [IO.StreamWriter]::new($pipe, [Text.UTF8Encoding]::new($false), 1024, $true)
-    $writer.AutoFlush = $true
-    $liveResult = Measure-PublicPlayback $reader $writer
-    Write-Output $liveResult
-    if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $liveResult }
+function Test-PublicPlayback([IntPtr] $ParentWindow) {
+    $name = 'CandyMusic-' + [Guid]::NewGuid().ToString('N')
+    $pipe = [IO.Pipes.NamedPipeServerStream]::new($name, 'InOut', 1, 'Byte', 'Asynchronous, CurrentUserOnly')
+    $helper = Start-Process (Join-Path $player 'web/Candy.Web.exe') -ArgumentList $name,($ParentWindow.ToInt64().ToString([Globalization.CultureInfo]::InvariantCulture)) -PassThru
+    try {
+        $limit = [TimeSpan]::FromSeconds(60)
+        $null = $pipe.WaitForConnectionAsync().WaitAsync($limit).GetAwaiter().GetResult()
+        $reader = [IO.StreamReader]::new($pipe)
+        $greeting = $reader.ReadLineAsync().WaitAsync($limit).GetAwaiter().GetResult() | ConvertFrom-Json
+        if ($greeting.type -ne 'ready') { throw "WebView2 did not initialise. $($greeting.message)" }
+        $embedded = [CandyWindowProbe]::FindChild($ParentWindow, $helper.Id)
+        if ($embedded -eq 0 -or [CandyWindowProbe]::HasVisibleTopLevel($helper.Id) -or [CandyWindowProbe]::IsWindowVisible($embedded)) {
+            throw 'Background playback created a separate window or failed to attach inside the desktop client.'
+        }
+        Write-Output 'The packaged playback engine is a hidden child of the actual Candy desktop window.'
+        $writer = [IO.StreamWriter]::new($pipe, [Text.UTF8Encoding]::new($false), 1024, $true)
+        $writer.AutoFlush = $true
+        $liveResult = Measure-PublicPlayback $reader $writer
+        Write-Output $liveResult
+        if ([CandyWindowProbe]::IsWindowVisible($embedded) -or [CandyWindowProbe]::HasVisibleTopLevel($helper.Id)) {
+            throw 'Selecting an online track opened a separate window or exposed the embedded browser.'
+        }
+        if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $liveResult }
+    }
+    finally {
+        $pipe.Dispose()
+        if (-not $helper.WaitForExit(5000)) { $helper.Kill($true) }
+        $helper.Dispose()
+    }
 }
-finally {
-    $pipe.Dispose()
-    if (-not $helper.WaitForExit(5000)) { $helper.Kill($true) }
-    $helper.Dispose()
+
+function Test-NativeOnlineSearch([Diagnostics.Process] $App, [string] $ShelfPath) {
+    $window = $App.MainWindowHandle
+    # Use the shipped osu! text box, paste command, submit action and selected result.
+    # A watch URL produces one local search result even when the hosted VM cannot stream YouTube.
+    $trackId = 'RgOQ-ArGc9s'
+    Set-Clipboard -Value ("https://music.youtube.com/watch?v=" + $trackId)
+    [CandyWindowProbe]::PressKeys($window, 17, 75)
+    Start-Sleep -Milliseconds 1100
+    [CandyWindowProbe]::PressKeys($window, 17, 86)
+    Start-Sleep -Milliseconds 500
+    [CandyWindowProbe]::PressKeys($window, 13)
+    Start-Sleep -Milliseconds 750
+    [CandyWindowProbe]::PressKeys($window, 13)
+    $deadline = [DateTime]::UtcNow.AddSeconds(35)
+    $selection = $false
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if ($App.HasExited) { throw 'Candy exited while selecting an online search result.' }
+        $state = Get-Content -LiteralPath $ShelfPath -Raw -Encoding utf8 | ConvertFrom-Json
+        $selection = $state.Current.Id -ceq $trackId
+        foreach ($engine in @(Get-Process -Name 'Candy.Web' -ErrorAction SilentlyContinue)) {
+            if ([CandyWindowProbe]::HasVisibleTopLevel($engine.Id)) { throw 'Selecting a search result opened a separate window.' }
+            if ($selection -and [CandyWindowProbe]::FindChild($window, $engine.Id) -ne 0) {
+                Write-Output 'The native desktop search accepted a YouTube Music link and selected its result for playback inside Candy.'
+                return
+            }
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    throw "The packaged Candy native search did not activate its embedded track. Selection persisted=$selection."
+}
+
+function Test-AccountSurface([Diagnostics.Process] $App) {
+    $window = $App.MainWindowHandle
+    [CandyWindowProbe]::PressKeys($window, 17, 16, 65) # Ctrl+Shift+A opens the native account page.
+    Start-Sleep -Milliseconds 750
+    [CandyWindowProbe]::PressKeys($window, 13) # Activate the account sign-in action.
+    $deadline = [DateTime]::UtcNow.AddSeconds(45)
+    $surface = [IntPtr]::Zero
+    $engineId = 0
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if ($App.HasExited) { throw 'Candy exited while opening account sign-in.' }
+        foreach ($engine in @(Get-Process -Name 'Candy.Web' -ErrorAction SilentlyContinue)) {
+            $child = [CandyWindowProbe]::FindChild($window, $engine.Id)
+            if ([CandyWindowProbe]::HasVisibleTopLevel($engine.Id)) { throw 'Account sign-in opened a separate top-level window.' }
+            if ($child -ne 0 -and [CandyWindowProbe]::IsWindowVisible($child)) {
+                $surface = $child
+                $engineId = $engine.Id
+                break
+            }
+        }
+        if ($surface -ne 0) { break }
+        Start-Sleep -Milliseconds 200
+    }
+    if ($surface -eq 0) { throw 'The native account action did not show sign-in inside the Candy window.' }
+    [CandyWindowProbe]::PressKeys($window, 17, 16, 65)
+    $deadline = [DateTime]::UtcNow.AddSeconds(8)
+    while ([CandyWindowProbe]::IsWindowVisible($surface) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
+    if ([CandyWindowProbe]::IsWindowVisible($surface) -or [CandyWindowProbe]::HasVisibleTopLevel($engineId)) {
+        throw 'The embedded account surface was still visible after returning to the native player.'
+    }
+    Write-Output 'The packaged Candy account page opened sign-in inside its SDL window, and returned to the native player.'
 }
 
 # The hosted VM has no dedicated GPU. Use Mesa on this unpacked test copy only.
@@ -126,14 +198,7 @@ $env:OSU_GRAPHICS_RENDERER = 'gl'
 $env:OSU_GRAPHICS_SURFACE = 'OpenGL'
 # Deliver the normal Space shortcut through the window message queue on the unattended desktop.
 $env:SDL_WINDOWS_RAW_KEYBOARD = '0'
-Add-Type @'
-using System;
-using System.Runtime.InteropServices;
-public static class CandySmokeInput {
-    [DllImport("user32.dll", SetLastError=true)]
-    public static extern bool PostMessageW(IntPtr window, uint message, UIntPtr key, IntPtr flags);
-}
-'@
+Add-Type -Path (Join-Path $PSScriptRoot 'web-fixture/WindowProbe.cs')
 $shelf = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Candy/library.json'
 $app = Start-Process (Join-Path $player 'Candy.exe') -PassThru
 try {
@@ -153,14 +218,16 @@ try {
         }
         if ($app.MainWindowHandle -ne 0 -and ([DateTime]::UtcNow - $lastInput).TotalSeconds -ge 4) {
             $window = $app.MainWindowHandle
-            if (-not [CandySmokeInput]::PostMessageW($window, 0x0100, 32, 0x00390001)) { throw 'Could not send Space to Candy.' }
-            Start-Sleep -Milliseconds 100
-            $null = [CandySmokeInput]::PostMessageW($window, 0x0101, 32, -1070006271)
+            [CandyWindowProbe]::PressKeys($window, 32)
             $lastInput = [DateTime]::UtcNow
         }
         Start-Sleep -Milliseconds 300
     }
     if (-not $played) { throw 'The packaged desktop player did not persist an advancing local track.' }
+    Test-PublicPlayback $app.MainWindowHandle
+    Test-AccountSurface $app
+    Test-NativeOnlineSearch $app $shelf
+
 }
 finally {
     if (-not $app.HasExited) {

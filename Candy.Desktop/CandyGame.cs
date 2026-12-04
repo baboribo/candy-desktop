@@ -1,5 +1,6 @@
 using Candy.Desktop.Logic;
 using Candy.Desktop.UI;
+using System.Diagnostics;
 using osu.Framework;
 using osu.Framework.Allocation;
 using osu.Framework.Configuration;
@@ -22,7 +23,11 @@ namespace Candy.Desktop;
 
 public partial class CandyGame : Game
 {
-    private const float transportHeight = TransportBar.BarHeight;
+    private TransportBar transport = null!;
+    private Container contentPanel = null!;
+    private bool panelOpen;
+    private nint windowHandle;
+    private double nextWindowCheck;
     private MusicSession session = null!;
     private PlaylistLibrary playlists = null!;
     private readonly Container screen = new() { RelativeSizeAxes = Axes.Both, Masking = true };
@@ -78,12 +83,13 @@ public partial class CandyGame : Game
         session = new MusicSession(Audio.Tracks, job => Scheduler.Add(job), dataPath);
         playlists = new PlaylistLibrary(dataPath);
         toolbar = new PlayerToolbar(Navigate, () => historyStep(-1), () => historyStep(1));
+        transport = new TransportBar(session, Navigate);
         toastText = Look.Text("", 16, Look.Light, true);
         toastText.MaxWidth = 700; toastText.Truncate = true;
         toastText.Margin = new MarginPadding { Horizontal = 15, Vertical = 10 };
         toast = new Container
         {
-            Anchor = Anchor.BottomCentre, Origin = Anchor.BottomCentre, Y = -transportHeight - 13,
+            Anchor = Anchor.BottomCentre, Origin = Anchor.BottomCentre, Y = -TransportBar.BarHeight - 13,
             AutoSizeAxes = Axes.Both, Alpha = 0, Masking = true, CornerRadius = 6,
             BorderThickness = 1, BorderColour = Look.PinkTheme.Dark1, Children = [Look.Fill("#3F2E40"), toastText],
         };
@@ -99,14 +105,14 @@ public partial class CandyGame : Game
                     Children =
                     [
                         Look.Fill(Look.Ink),
-                        new Container
+                        contentPanel = new Container
                         {
                             RelativeSizeAxes = Axes.Both,
-                            Padding = new MarginPadding { Top = PlayerToolbar.BarHeight, Bottom = transportHeight },
+                            Padding = new MarginPadding { Top = PlayerToolbar.BarHeight, Bottom = TransportBar.BarHeight },
                             Child = screen
                         },
                         toolbar,
-                        new TransportBar(session, Navigate),
+                        transport,
                         toast
                     ]
                 }
@@ -124,6 +130,8 @@ public partial class CandyGame : Game
             using var icon = Resources.GetStream("Textures/candy-mark.png");
             if (icon != null) window.SetIconFromStream(icon);
         }
+        resolveMainWindow();
+        session.PlayerPanelRequested += onPanelRequested;
         renderPage(false);
         session.Changed += onSessionChanged;
         onSessionChanged();
@@ -159,6 +167,31 @@ public partial class CandyGame : Game
     {
         if (view is ContentView content)
             history[historyIndex].Position = content.NavigationPosition;
+        if (view is AccountView && panelOpen)
+            closePanel();
+    }
+
+    private void closePanel()
+    {
+        panelOpen = false;
+        (view as AccountView)?.SetPanelOpen(false);
+        session.ClosePlayerPanel();
+    }
+
+    private void closeAccountView()
+    {
+        if (panelOpen) closePanel();
+        else if (historyIndex > 0) historyStep(-1);
+        else Navigate(Page.Discover);
+    }
+
+    private void onPanelRequested(bool visible)
+    {
+        if (visible && CurrentPage is not (Page.Account or Page.Service))
+            Navigate(Page.Service);
+        panelOpen = visible;
+        (view as AccountView)?.SetPanelOpen(visible);
+        if (!visible && CurrentPage == Page.Service && historyIndex > 0) historyStep(-1);
     }
 
     private void renderPage(bool focus, int direction = 1)
@@ -169,6 +202,7 @@ public partial class CandyGame : Game
         {
             Page.Lyrics => new LyricsView(session),
             Page.Playlists => new PlaylistsView(session, playlists),
+            Page.Account or Page.Service => new AccountView(session, CurrentPage == Page.Service, Navigate, closeAccountView),
             _ => new ContentView(session, CurrentPage, page => navigateTo(page, false)) { SaveToPlaylist = choosePlaylist },
         };
         activeLayer = new TransitionLayer(view);
@@ -189,6 +223,22 @@ public partial class CandyGame : Game
     protected override bool OnKeyDown(KeyDownEvent e)
     {
         if (e.Repeat) return base.OnKeyDown(e);
+        if (e.ControlPressed && e.ShiftPressed && e.Key == Key.A)
+        {
+            if (CurrentPage is Page.Account or Page.Service) closeAccountView();
+            else Navigate(Page.Account);
+            return true;
+        }
+        if (CurrentPage is Page.Account or Page.Service && e.Key == Key.Escape)
+        {
+            closeAccountView();
+            return true;
+        }
+        if (CurrentPage == Page.Account && !panelOpen && !session.Account.IsSignedIn && e.Key is Key.Enter or Key.KeypadEnter)
+        {
+            session.SignIn();
+            return true;
+        }
         switch (e.Key)
         {
             case Key.PlayPause: session.TogglePlayback(); return true;
@@ -207,6 +257,7 @@ public partial class CandyGame : Game
 
     private void onSessionChanged()
     {
+        toolbar.SetAccount(session.Account.IsSignedIn);
         var message = session.Message;
         if (message != previousMessage && !string.IsNullOrWhiteSpace(message))
         {
@@ -222,9 +273,52 @@ public partial class CandyGame : Game
         base.Update();
         if (session != null)
         {
+            if (windowHandle == 0 && OperatingSystem.IsWindows() && Time.Current >= nextWindowCheck)
+            {
+                resolveMainWindow();
+                nextWindowCheck = Time.Current + 500;
+            }
             session.Tick();
             Audio.Samples.Volume.Value = session.Volume;
         }
+    }
+
+    private void resolveMainWindow()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var process = Process.GetCurrentProcess();
+        windowHandle = process.MainWindowHandle;
+        if (windowHandle != 0) session.ParentWindow = windowHandle;
+    }
+
+    protected override void UpdateAfterChildren()
+    {
+        base.UpdateAfterChildren();
+        if (transport == null || Host.Window is not { } window || DrawWidth <= 0 || DrawHeight <= 0) return;
+        var client = window.ClientSize;
+        float scaleX = client.Width / DrawWidth;
+        float scaleY = client.Height / DrawHeight;
+        var fullSlot = panelOpen ? (view as AccountView)?.PanelSlot : null;
+        bool dock = fullSlot == null && (session.OnlinePlaybackActive || session.PlaybackError != null);
+        float pixelsPerUnit = transport.DrawHeight > 0 ? transport.ScreenSpaceDrawQuad.AABBFloat.Height * scaleY / transport.DrawHeight : 1;
+        transport.SetDockLayout(dock, pixelsPerUnit);
+        if (contentPanel.Padding.Bottom != transport.Height)
+        {
+            contentPanel.Padding = new MarginPadding { Top = PlayerToolbar.BarHeight, Bottom = transport.Height };
+            toast.Y = -transport.Height - 13;
+        }
+        Drawable? slot = fullSlot ?? (dock && session.PlaybackError == null ? transport.MediaSlot : null);
+        if (slot == null || window.WindowState == osu.Framework.Platform.WindowState.Minimised || client.Width <= 0 || client.Height <= 0)
+        {
+            session.SetPlayerViewport(0, 0, 0, 0, false);
+            return;
+        }
+        var bounds = slot.ScreenSpaceDrawQuad.AABBFloat;
+        int x = Math.Clamp((int)MathF.Round(bounds.X * scaleX), 0, client.Width);
+        int y = Math.Clamp((int)MathF.Round(bounds.Y * scaleY), 0, client.Height);
+        int right = Math.Clamp((int)MathF.Round((bounds.X + bounds.Width) * scaleX), x, client.Width);
+        int bottom = Math.Clamp((int)MathF.Round((bounds.Y + bounds.Height) * scaleY), y, client.Height);
+        session.SetPlayerViewport(x, y, right - x, bottom - y, true, mediaOnly: fullSlot == null);
     }
 
     private partial class TransitionLayer : Container
@@ -259,6 +353,7 @@ public partial class CandyGame : Game
         if (isDisposing && session != null)
         {
             session.Changed -= onSessionChanged;
+            session.PlayerPanelRequested -= onPanelRequested;
             session.Dispose();
         }
         base.Dispose(isDisposing);

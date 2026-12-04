@@ -21,6 +21,16 @@ internal static class PlayerPage
             const node = document.querySelector('yt-player-error-message-renderer #reason, .ytp-error-content-wrap .ytp-error-content');
             return node && node.getClientRects().length ? node.textContent.trim().slice(0, 300) : null;
           };
+          const serviceError = player => {
+            const visible = visibleError();
+            if (visible) return visible;
+            const status = call(player, 'getPlayerResponse')?.playabilityStatus;
+            if (!['ERROR', 'UNPLAYABLE', 'LOGIN_REQUIRED', 'AGE_CHECK_REQUIRED'].includes(status?.status)) return null;
+            if (typeof status.reason === 'string' && status.reason.trim()) return status.reason.trim().slice(0, 300);
+            if (status.status === 'LOGIN_REQUIRED') return 'YouTube Music 로그인이 필요합니다.';
+            if (status.status === 'AGE_CHECK_REQUIRED') return 'YouTube Music에서 연령 확인이 필요합니다.';
+            return 'YouTube Music에서 이 곡을 재생할 수 없다고 응답했습니다.';
+          };
           const diagnostics = () => {
             const player = controller();
             const video = media();
@@ -51,7 +61,7 @@ internal static class PlayerPage
               playing: typeof state === 'number' ? state === 1 : !!video && !video.paused && !video.ended && video.readyState >= 2,
               position: !inAd && Number.isFinite(position) ? position : 0,
               duration: !inAd && Number.isFinite(duration) ? duration : 0,
-              ended: !inAd && (state === 0 || !!video?.ended), error: visibleError()
+              ended: !inAd && (state === 0 || !!video?.ended), error: serviceError(player)
             };
           };
           const control = (action, value) => {

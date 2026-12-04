@@ -1,0 +1,90 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+// Shared by the packaged desktop smoke test and the controlled WebView2 transport fixture.
+public static class CandyWindowProbe
+{
+    private delegate bool EnumWindowProc(IntPtr hwnd, IntPtr data);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowProc callback, IntPtr data);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumChildWindows(IntPtr parent, EnumWindowProc callback, IntPtr data);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint process);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetParent(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hwnd, out Rect bounds);
+
+    [DllImport("user32.dll")]
+    private static extern bool ScreenToClient(IntPtr hwnd, ref Point point);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool PostMessageW(IntPtr hwnd, uint message, UIntPtr key, IntPtr flags);
+
+    [DllImport("user32.dll")]
+    private static extern uint MapVirtualKeyW(uint key, uint map);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect { public int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Point { public int X, Y; }
+
+    public static IntPtr FindChild(IntPtr parent, uint process)
+    {
+        IntPtr result = IntPtr.Zero;
+        EnumChildWindows(parent, (hwnd, data) =>
+        {
+            GetWindowThreadProcessId(hwnd, out var owner);
+            if (owner != process || GetParent(hwnd) != parent) return true;
+            result = hwnd;
+            return false;
+        }, IntPtr.Zero);
+        return result;
+    }
+
+    public static bool HasVisibleTopLevel(uint process)
+    {
+        bool visible = false;
+        EnumWindows((hwnd, data) =>
+        {
+            GetWindowThreadProcessId(hwnd, out var owner);
+            visible = owner == process && IsWindowVisible(hwnd);
+            return !visible;
+        }, IntPtr.Zero);
+        return visible;
+    }
+
+    public static bool MatchesBounds(IntPtr parent, IntPtr child, int x, int y, int width, int height)
+    {
+        if (GetParent(child) != parent || !GetWindowRect(child, out var bounds)) return false;
+        var corner = new Point { X = bounds.Left, Y = bounds.Top };
+        return ScreenToClient(parent, ref corner) && corner.X == x && corner.Y == y
+            && bounds.Right - bounds.Left == width && bounds.Bottom - bounds.Top == height;
+    }
+
+    public static void PressKeys(IntPtr window, params int[] keys)
+    {
+        foreach (var key in keys) SendKey(window, key, true);
+        Thread.Sleep(75);
+        for (int i = keys.Length - 1; i >= 0; --i) SendKey(window, keys[i], false);
+    }
+
+    private static void SendKey(IntPtr window, int key, bool down)
+    {
+        int scan = (int)MapVirtualKeyW((uint)key, 0) << 16;
+        int flags = scan | 1 | (down ? 0 : unchecked((int)0xc0000000));
+        if (!PostMessageW(window, down ? 0x100u : 0x101u, (UIntPtr)(uint)key, (IntPtr)flags))
+            throw new InvalidOperationException("Could not deliver keyboard input to Candy.");
+    }
+}

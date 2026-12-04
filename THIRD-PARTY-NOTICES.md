@@ -7,7 +7,7 @@ Candy.Desktop uses osu!framework and its native libraries. Candy.Web uses the Mi
 - OpenTabletDriver is linked as separate assemblies and licensed under LGPL 3.0 or later. [Source for release v0.6.8.1](https://github.com/OpenTabletDriver/OpenTabletDriver/tree/v0.6.8.1)
 - osu!framework's transitive dependency SixLabors.ImageSharp is used under Apache License 2.0 under section 2 of the upstream split license. Candy pins the framework's 3.x dependency to 3.2.1. [ImageSharp license](https://github.com/SixLabors/ImageSharp/blob/v3.2.1/LICENSE)
 - The packaged .NET runtime and Windows Desktop runtime carry their own licenses. The app requires the separately distributed Microsoft Edge WebView2 Evergreen Runtime to play YouTube Music. [Microsoft runtime downloads](https://developer.microsoft.com/microsoft-edge/webview2/#download-section)
-- Barlow Condensed, Inter and Noto fonts retain their accompanying font notices. CandyPlayerSans in the companion is a renamed Noto Sans KR subset distributed under the SIL Open Font License. The notice files for osu!framework's own fonts are included as well.
+- Barlow Condensed, Inter and Noto fonts retain their accompanying font notices. The notice files for osu!framework's own fonts are included as well.
 
 - Font Awesome Free icon artwork and fonts used by the renderer retain their respective CC BY 4.0 and SIL OFL 1.1 terms. The upstream package notice is in `licenses/FontAwesome-Free-5.15.4.txt`. [Font Awesome Free](https://github.com/FortAwesome/Font-Awesome/blob/5.15.4/LICENSE.txt)
 
