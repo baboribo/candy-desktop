@@ -23,3 +23,11 @@ jobs:
         run: ./build.ps1 -OutputDirectory "$env:RUNNER_TEMP/package"
       - name: Start WebView2 and play a bundled song
         run: ./.github/scripts/windows-smoke.ps1 -Archive "$env:RUNNER_TEMP/package/Candy-win-x64.zip"
+      - name: Save native search failure image
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: candy-native-search
+          path: ${{ runner.temp }}/Candy-search-test/*.png
+          if-no-files-found: ignore
+          retention-days: 3

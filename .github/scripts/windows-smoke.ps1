@@ -131,19 +131,60 @@ function Test-PublicPlayback([IntPtr] $ParentWindow) {
     }
 }
 
+function Save-SearchSnapshot([IntPtr] $Window, [string] $Name) {
+    try {
+        Add-Type -AssemblyName System.Drawing.Common
+        $size = [CandyWindowProbe]::ClientSize($Window)
+        $directory = Join-Path $env:RUNNER_TEMP 'Candy-search-test'
+        [void][IO.Directory]::CreateDirectory($directory)
+        $bitmap = [Drawing.Bitmap]::new($size[0], $size[1])
+        try {
+            $graphics = [Drawing.Graphics]::FromImage($bitmap)
+            try {
+                $dc = $graphics.GetHdc()
+                try { $ok = [CandyWindowProbe]::PrintWindow($Window, $dc, 3) }
+                finally { $graphics.ReleaseHdc($dc) }
+            }
+            finally { $graphics.Dispose() }
+            if ($ok) { $bitmap.Save((Join-Path $directory "$Name.png"), [Drawing.Imaging.ImageFormat]::Png) }
+        }
+        finally { $bitmap.Dispose() }
+    } catch { Write-Warning 'The test window screenshot was unavailable.' }
+}
+
 function Test-NativeOnlineSearch([Diagnostics.Process] $App, [string] $ShelfPath) {
     $window = $App.MainWindowHandle
     # Use the shipped osu! text box, paste command, submit action and selected result.
     # A watch URL produces one local search result even when the hosted VM cannot stream YouTube.
     $trackId = 'RgOQ-ArGc9s'
-    Set-Clipboard -Value ("https://music.youtube.com/watch?v=" + $trackId)
-    [CandyWindowProbe]::PressKeys($window, 17, 75)
-    Start-Sleep -Milliseconds 1100
-    [CandyWindowProbe]::PressKeys($window, 17, 86)
-    Start-Sleep -Milliseconds 500
-    [CandyWindowProbe]::PressKeys($window, 13)
-    Start-Sleep -Milliseconds 750
-    [CandyWindowProbe]::PressKeys($window, 13)
+    $url = "https://music.youtube.com/watch?v=$trackId"
+    $inputDeadline = [DateTime]::UtcNow.AddSeconds(30)
+    $confirmedInput = $false
+    while ([DateTime]::UtcNow -lt $inputDeadline -and -not $confirmedInput) {
+        [CandyWindowProbe]::PressShortcut($window, 75) # Open/focus search.
+        Start-Sleep -Milliseconds 500
+        Set-Clipboard -Value $url
+        [CandyWindowProbe]::PressShortcut($window, 65)
+        [CandyWindowProbe]::PressShortcut($window, 86)
+        Start-Sleep -Milliseconds 500
+        # Round-trip the real field through Candy's Copy action. A clipboard sentinel
+        # distinguishes a successful copy from the value the test supplied for Paste.
+        Set-Clipboard -Value 'Candy search verification'
+        [CandyWindowProbe]::PressShortcut($window, 65)
+        [CandyWindowProbe]::PressShortcut($window, 67)
+        $copyDeadline = [DateTime]::UtcNow.AddSeconds(2)
+        while ([DateTime]::UtcNow -lt $copyDeadline) {
+            if ((Get-Clipboard -Raw).TrimEnd() -ceq $url) { $confirmedInput = $true; break }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+    if (-not $confirmedInput) {
+        Save-SearchSnapshot $window 'search-input'
+        throw 'The shipped native search text box did not round-trip the test URL via paste and copy.'
+    }
+    Write-Output 'The native SDL search text box round-tripped the exact test URL via the Windows clipboard.'
+    [CandyWindowProbe]::PressKeys($window, 13) # Submit the verified query.
+    $lastActivate = [DateTime]::UtcNow
     $deadline = [DateTime]::UtcNow.AddSeconds(35)
     $selection = $false
     $sawInlineDock = $false
@@ -151,6 +192,10 @@ function Test-NativeOnlineSearch([Diagnostics.Process] $App, [string] $ShelfPath
         if ($App.HasExited) { throw 'Candy exited while selecting an online search result.' }
         $state = Get-Content -LiteralPath $ShelfPath -Raw -Encoding utf8 | ConvertFrom-Json
         $selection = $state.Current.Id -ceq $trackId
+        if (-not $selection -and ([DateTime]::UtcNow - $lastActivate).TotalSeconds -ge 1.5) {
+            [CandyWindowProbe]::PressKeys($window, 13) # Activate the selected result once the osu! drawables have loaded.
+            $lastActivate = [DateTime]::UtcNow
+        }
         foreach ($engine in @(Get-Process -Name 'Candy.Web' -ErrorAction SilentlyContinue)) {
             if ([CandyWindowProbe]::HasVisibleTopLevel($engine.Id)) { throw 'Selecting a search result opened a separate window.' }
             $child = [CandyWindowProbe]::FindChild($window, $engine.Id)
@@ -162,6 +207,7 @@ function Test-NativeOnlineSearch([Diagnostics.Process] $App, [string] $ShelfPath
         }
         Start-Sleep -Milliseconds 80
     }
+    Save-SearchSnapshot $window 'search-result'
     throw "The packaged native search did not display its selected track in the player. Selection persisted=$selection, inline dock=$sawInlineDock."
 }
 
@@ -212,6 +258,7 @@ $env:SDL_WINDOWS_RAW_KEYBOARD = '0'
 Add-Type -Path (Join-Path $PSScriptRoot 'web-fixture/WindowProbe.cs')
 $shelf = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Candy/library.json'
 $app = Start-Process (Join-Path $player 'Candy.exe') -PassThru
+$desktopFailure = $null
 try {
     $deadline = [DateTime]::UtcNow.AddSeconds(90)
     $lastInput = [DateTime]::MinValue
@@ -238,7 +285,10 @@ try {
     Test-PublicPlayback $app.MainWindowHandle
     Test-AccountSurface $app
     Test-NativeOnlineSearch $app $shelf
-
+}
+catch {
+    $desktopFailure = $_
+    Write-Warning $desktopFailure.Exception.Message
 }
 finally {
     if (-not $app.HasExited) {
@@ -260,3 +310,5 @@ $companion = Join-Path $player 'web'
 if ($LASTEXITCODE -ne 0) { throw 'Could not build the WebView2 fixture host.' }
 & (Join-Path $fixture 'Candy.Fixture.exe')
 if ($LASTEXITCODE -ne 0) { throw 'The packaged WebView2 media bridge failed its controlled playback test.' }
+
+if ($desktopFailure) { throw $desktopFailure }

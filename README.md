@@ -14,7 +14,7 @@ Candy는 osu!framework로 만든 Windows용 비공식 YouTube Music 플레이어
 2. `Candy` 폴더 안의 `Candy.exe`를 실행합니다. .NET 10 런타임은 배포본에 포함돼 있습니다.
 3. **곡 선택** 화면에서 클릭이나 위·아래 방향키로 곡을 살펴봅니다. 선택한 곡을 한 번 더 클릭하거나 Enter를 누르면 재생합니다. 곡 옆 ▶ 버튼으로 바로 들을 수도 있습니다.
 4. 온라인 곡을 선택하면 하단 왼쪽에 공식 미디어 화면이 나타납니다. Candy의 재생 바에서 일시 정지, 탐색, 볼륨과 다음 곡을 조작합니다. 서비스가 동의나 직접 재생을 요청하면 하단 펼치기 버튼으로 같은 창에서 진행합니다.
-5. 오른쪽 위 **로그인** 또는 `Ctrl+Shift+A`로 계정 화면을 엽니다. **로그인**을 누르면 Candy 안에서 Google이 계정을 확인합니다. 로그인 후 **내 계정 → 좋아요 표시한 음악**에서 곡을 골라 재생합니다. Google이 해당 환경의 로그인을 제한하면 계정 화면에 안내가 표시됩니다.
+5. 오른쪽 위 **로그인** 또는 `Ctrl+Shift+A`로 계정 화면을 엽니다. **Google 로그인**을 누르면 Candy 안에서 Google이 계정을 확인합니다. 로그인 후 **내 계정 → 좋아요 표시한 음악**에서 곡을 골라 재생합니다. Google이 해당 환경의 로그인을 제한하면 계정 화면에 안내가 표시됩니다.
 
 온라인 재생에는 Microsoft Edge WebView2 Evergreen Runtime이 필요합니다. Windows에 런타임이 없으면 Microsoft 설치 프로그램을 실행한 뒤 곡을 다시 선택하세요. Google이 제공하는 콘텐츠와 재생 권한은 접속 국가, 계정, 이용권에 따라 달라집니다. [Microsoft 온라인 설치 프로그램](https://go.microsoft.com/fwlink/p/?LinkId=2124703) · [오프라인 설치 프로그램 x64](https://go.microsoft.com/fwlink/?LinkId=2124701)
 
@@ -33,7 +33,7 @@ Candy는 osu!framework로 만든 Windows용 비공식 YouTube Music 플레이어
 | 탐색 화면 이동 | 상단 화살표 또는 `Alt+←`, `Alt+→`를 사용합니다. |
 | 네트워크 없이 듣기 | **Candy 오리지널**의 **믹스 재생**에는 Candy Sound System의 오리지널 연주곡 4곡이 들어 있습니다. |
 
-좋아요, 최근 재생, 개인 플레이리스트, 대기열, 볼륨과 재생 위치는 이 PC의 Candy 저장소에 남습니다. 일반 Windows 설치의 기본 위치는 `%APPDATA%\Candy`입니다. YouTube Music 계정의 좋아요는 서버에서 최대 200곡까지 읽습니다. 계정 목록은 메모리에만 유지하고 로그아웃하면 비웁니다. 로그인 정보는 Candy 전용 WebView2 프로필에서 Google이 관리합니다.
+좋아요, 최근 재생, 개인 플레이리스트, 대기열, 볼륨과 재생 위치는 이 PC의 Candy 저장소에 남습니다. 일반 Windows 설치의 기본 위치는 `%APPDATA%\Candy`입니다. YouTube Music 계정의 좋아요는 서버에서 최대 200곡까지 읽습니다. 로그아웃하면 계정에서 가져온 좋아요 목록을 비웁니다. 그 목록에서 이미 재생하거나 대기열에 넣은 곡은 이 PC의 재생 기록과 대기열에 남습니다. 로그인 정보는 Candy 전용 WebView2 프로필에서 Google이 관리합니다.
 
 ## Candy 가사 서버
 
