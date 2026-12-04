@@ -1,0 +1,25 @@
+name: Windows build and playback
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build self-contained Windows package
+        run: ./build.ps1 -OutputDirectory "$env:RUNNER_TEMP/package"
+      - name: Start WebView2 and play a bundled song
+        run: ./.github/scripts/windows-smoke.ps1 -Archive "$env:RUNNER_TEMP/package/Candy-win-x64.zip"
