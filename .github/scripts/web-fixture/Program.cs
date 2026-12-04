@@ -10,9 +10,12 @@ internal static class Program
 {
     private const string trackId = "CandyTest01";
     private const string watch = "https://music.youtube.com/watch?v=" + trackId;
+    private const string fixturePage = "https://music.youtube.com/watch.html?v=" + trackId;
     private static string stage = "window initialisation";
 
-    private static int documentsServed, documentsRejected, navigationStatus;
+    private static bool receivedWatch;
+    private static int navigationStatus;
+    private static string lastNavigation = "none";
     private static int states, matchedStates;
     private static double lastDuration, lastPosition;
 
@@ -21,9 +24,16 @@ internal static class Program
     {
         var exitCode = 1;
         var profile = Path.Combine(Path.GetTempPath(), "CandyFixture-" + Guid.NewGuid().ToString("N"));
-        Environment.SetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER", profile);
+        var fixture = Path.Combine(profile, "fixture");
+        Environment.SetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER", Path.Combine(profile, "browser"));
         try
         {
+            Directory.CreateDirectory(fixture);
+            File.WriteAllText(Path.Combine(fixture, "watch.html"),
+                "<!doctype html><html id='candy-fixture'><meta charset=utf-8><video controls muted preload=none src='/clock.webm'></video></html>");
+            using (var video = typeof(Program).Assembly.GetManifestResourceStream("Candy.Fixture.clock.webm")!)
+            using (var file = File.Create(Path.Combine(fixture, "clock.webm")))
+                video.CopyTo(file);
             ApplicationConfiguration.Initialize();
             var pipeName = PlayerProtocol.PipePrefix + Guid.NewGuid().ToString("N");
             using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1,
@@ -34,7 +44,7 @@ internal static class Program
             browser.CoreWebView2InitializationCompleted += (_, args) =>
             {
                 if (!args.IsSuccess) return;
-                InstallFixture(browser.CoreWebView2);
+                InstallFixture(browser, fixture);
             };
 
             form.Shown += async (_, _) =>
@@ -47,7 +57,7 @@ internal static class Program
                 }
                 catch (Exception ex)
                 {
-                    Console.Error.WriteLine($"Fixture {ex.GetType().Name}: HTTP={navigationStatus}, documents served={documentsServed}, rejected={documentsRejected}, states={states}, matched={matchedStates}, duration={lastDuration:F1}, position={lastPosition:F2}.");
+                    Console.Error.WriteLine($"Fixture {ex.GetType().Name}: HTTP={navigationStatus}, navigation={lastNavigation}, watch requested={receivedWatch}, states={states}, matched={matchedStates}, duration={lastDuration:F1}, position={lastPosition:F2}.");
                     try { await PrintMediaStatus(browser); }
                     catch (Exception) { Console.Error.WriteLine("Fixture DOM snapshot unavailable."); }
                 }
@@ -78,32 +88,22 @@ internal static class Program
         return null;
     }
 
-    private static void InstallFixture(CoreWebView2 core)
+    private static void InstallFixture(WebView2 browser, string fixture)
     {
-        // The origin check and all media commands belong to the shipped helper. This test host
-        // supplies one HTML document with a real media element. All other page requests return 404.
-        // A real 15-second, 60-frame VP8 stream needs no audio output device on Windows Server.
-        using var clip = typeof(Program).Assembly.GetManifestResourceStream("Candy.Fixture.clock.webm")!;
-        using var bytes = new MemoryStream();
-        clip.CopyTo(bytes);
-        var document = Encoding.UTF8.GetBytes(
-            "<!doctype html><meta charset=utf-8><video controls muted preload=none src='data:video/webm;base64,"
-            + Convert.ToBase64String(bytes.ToArray()) + "'></video>");
-        foreach (var scheme in new[] { "https://*", "http://*" })
-            core.AddWebResourceRequestedFilter(scheme, CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
+        // WebView2 serves files under the same virtual HTTPS origin as the shipped bridge.
+        // Only the extensionless watch route is translated so WebView2 assigns text/html.
+        var core = browser.CoreWebView2;
+        core.SetVirtualHostNameToFolderMapping("music.youtube.com", fixture, CoreWebView2HostResourceAccessKind.Deny);
         core.NavigationCompleted += (_, e) => navigationStatus = e.HttpStatusCode;
-        core.WebResourceRequested += (_, e) =>
+        core.NavigationStarting += (_, e) =>
         {
-            var expected = e.Request.Method == "GET" && e.Request.Uri == watch;
-            if (e.ResourceContext == CoreWebView2WebResourceContext.Document)
-            {
-                if (expected) documentsServed++;
-                else documentsRejected++;
-            }
-            e.Response = expected
-                ? core.Environment.CreateWebResourceResponse(new MemoryStream(document, writable: false), 200, "OK",
-                    "Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store")
-                : core.Environment.CreateWebResourceResponse(null, 404, "Not Found", "Cache-Control: no-store");
+            if (e.Uri == fixturePage) { lastNavigation = "local"; return; }
+            if (e.Uri == "about:blank") { lastNavigation = "blank"; return; }
+            e.Cancel = true;
+            if (e.Uri != watch) { lastNavigation = "rejected"; return; }
+            receivedWatch = true;
+            lastNavigation = "watch";
+            browser.BeginInvoke(() => core.Navigate(fixturePage));
         };
     }
 
@@ -113,7 +113,8 @@ internal static class Program
         const string script = """
             (() => {
                 const v = document.querySelector('video');
-                return { locationMatched: location.href === 'https://music.youtube.com/watch?v=CandyTest01',
+                return { locationMatched: location.href === 'https://music.youtube.com/watch.html?v=CandyTest01',
+                    fixture: document.documentElement.id === 'candy-fixture', idMatched: new URL(location.href).searchParams.get('v') === 'CandyTest01',
                     bridge: !!window.__candyPlayer, video: !!v, ready: v?.readyState ?? -1,
                     network: v?.networkState ?? -1, error: v?.error?.code ?? 0,
                     paused: v?.paused ?? true, muted: v?.muted ?? false, ended: v?.ended ?? false,
@@ -174,6 +175,9 @@ internal static class Program
         stage = "resume";
         await Command("play");
         await StateWhere(s => s.Playing && s.Position > 8.5);
+        stage = "local document";
+        if (!receivedWatch || await browser.ExecuteScriptAsync("document.documentElement.id === 'candy-fixture'").WaitAsync(token) != "true")
+            throw new InvalidOperationException();
         stage = "decoded frames";
         string frames = await browser.ExecuteScriptAsync("document.querySelector('video').getVideoPlaybackQuality().totalVideoFrames").WaitAsync(token);
         if (!int.TryParse(frames, out int count) || count < 2) throw new InvalidOperationException();
